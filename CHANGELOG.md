@@ -5,6 +5,12 @@ make them; when you tag a release, rename that heading to the version and date.
 
 ## Unreleased
 
+### Reader
+- Sleep screen: "Now reading" moves to the top; the logo is half size
+  (`duet_logo_small.h`, 90 px, made from the SVG) and sits centred between the
+  reading info and "Asleep". With no book open, the logo and sleep details are
+  centred together.
+
 ### Case
 - **Keys and switches reworked** (the v0.5 parts didn't fit):
   - Side page keys: the switch pocket used to sit in the key's path, so a key

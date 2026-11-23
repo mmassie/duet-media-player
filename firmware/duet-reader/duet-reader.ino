@@ -45,6 +45,7 @@
 #include "Fonts/FreeSansBold24pt7b.h"
 #include "duet_link.h"
 #include "duet_logo.h"
+#include "duet_logo_small.h"   // half size, for the sleep screen
 #include "src/epub/epub.h"
 
 #if !defined(ARDUINO_INKPLATE6V2) && !defined(ARDUINO_INKPLATE6)
@@ -1945,21 +1946,40 @@ bool musicChangeMatters(uint8_t ch) {
 // =====================================================================
 // Drawn in 8-level grey so it can carry the Duet logo. It is one full refresh
 // and the panel keeps it with the power off; waking starts again in black and white.
+// "Asleep", the wake hint and the battery. y is the baseline of "Asleep".
+void drawSleepInfo(int y) {
+  int cx = display.width() / 2;
+  drawTextCenter(TITLE_MED, cx, y, "Asleep");
+  drawTextCenter(UI, cx, y + 32, "Press WAKE on the bottom edge");
+  updateBattery(true);
+  if (battPct >= 0) {
+    char p[12];
+    snprintf(p, sizeof(p), "%d%%", battPct);
+    int w = 32 + textWidth(UI, p);
+    iconBattery(cx - w / 2, y + 54, battPct, 0);
+    drawText(UI, cx - w / 2 + 32, y + 67, p);
+  }
+}
+
+void drawSmallLogo(int y) {
+  display.image.draw(duet_logo_small, (display.width() - DUET_LOGO_SMALL_W) / 2, y, DUET_LOGO_SMALL_W, DUET_LOGO_SMALL_H);
+}
+
 void drawSleepScreen() {
   const uint16_t INK = 0;                               // grey mode: 0 = black ... 7 = white
+  const int ASLEEP_CAP = 26;                            // height of "Asleep" above its baseline
   display.selectDisplayMode(INKPLATE_3BIT);
   display.clearDisplay();
   display.setTextColor(INK);
   int W = display.width(), H = display.height(), cx = W / 2;
-  int lx = cx - DUET_LOGO_W / 2;
   if (book.isOpen()) {
-    display.image.draw(duet_logo, lx, 76, DUET_LOGO_W, DUET_LOGO_H);
-    drawTextCenter(UI_BOLD, cx, 336, "N O W   R E A D I N G");
-    int lines = drawWrapped(TITLE, bookTitle, 80, 396, W - 160, 2, true);
-    int y = 396 + (lines - 1) * TITLE->yAdvance + 44;
+    // what you're reading, front and centre at the top
+    drawTextCenter(UI_BOLD, cx, 96, "N O W   R E A D I N G");
+    int lines = drawWrapped(TITLE, bookTitle, 70, 158, W - 140, 2, true);
+    int y = 158 + (lines - 1) * TITLE->yAdvance + 46;
     if (bookAuthor[0]) {
       char a[64];
-      fitText(MENU, bookAuthor, W - 180, a, sizeof(a));
+      fitText(MENU, bookAuthor, W - 160, a, sizeof(a));
       drawTextCenter(MENU, cx, y, a);
       y += 40;
     }
@@ -1968,18 +1988,18 @@ void drawSleepScreen() {
     char t[24];
     snprintf(t, sizeof(t), "%d%% read", bookPercent());
     drawTextCenter(UI, cx, y + 38, t);
+    // the sleep details near the bottom, the logo centred in the space between
+    int infoY = H - 134;
+    int above = y + 38;                                 // baseline of "% read"
+    int below = infoY - ASLEEP_CAP;                     // top of "Asleep"
+    drawSmallLogo((above + below) / 2 - DUET_LOGO_SMALL_H / 2);
+    drawSleepInfo(infoY);
   } else {
-    display.image.draw(duet_logo, lx, 200, DUET_LOGO_W, DUET_LOGO_H);
-  }
-  drawTextCenter(TITLE_MED, cx, H - 150, "Asleep");
-  drawTextCenter(UI, cx, H - 118, "Press WAKE on the bottom edge");
-  updateBattery(true);
-  if (battPct >= 0) {
-    char p[12];
-    snprintf(p, sizeof(p), "%d%%", battPct);
-    int w = 32 + textWidth(UI, p);
-    iconBattery(cx - w / 2, H - 96, battPct, INK);
-    drawText(UI, cx - w / 2 + 32, H - 83, p);
+    // no book: logo and sleep details as one group, centred on the screen
+    const int GROUP_H = DUET_LOGO_SMALL_H + 56 + 70;
+    int top = (H - GROUP_H) / 2;
+    drawSmallLogo(top);
+    drawSleepInfo(top + DUET_LOGO_SMALL_H + 56);
   }
   display.display();
 }

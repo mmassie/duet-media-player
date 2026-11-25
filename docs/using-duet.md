@@ -65,6 +65,15 @@ It turns each picture greyscale, fits the whole thing on a 600 × 800 white page
 `--fill` to crop it to fill the screen, `--rotate` to turn landscape pictures a quarter
 turn), brightens grey scanner paper to white, and saves a JPEG the Inkplate can draw.
 
+For a **phone photo of a drawing** add `--drawing` (it also needs numpy). It evens out
+the lighting so the paper comes out white, crops to the drawing so it fills the screen,
+and turns colours into greys that stay apart, so a blue shirt doesn't go as black as
+the outlines:
+
+```
+python3 tools/prepare-wallpaper.py --drawing ~/Photos/art/*.jpeg --out /Volumes/BOOKS/wallpaper
+```
+
 ## Music
 
 Up to 600 MP3s in up to 200 folders. Tracks play in name order, album after album; a

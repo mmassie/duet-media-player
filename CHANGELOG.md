@@ -10,7 +10,9 @@ make them; when you tag a release, rename that heading to the version and date.
   `/wallpaper`; each sleep shows the next one in name order. A thin strip along the
   bottom has "Press WAKE on the bottom edge" and the battery, and nothing about what
   you were reading. No pictures: the Duet logo (`duet_logo_small.h`).
-  `tools/prepare-wallpaper.py` converts any picture or scan to the right size.
+  `tools/prepare-wallpaper.py` converts any picture or scan to the right size;
+  `--drawing` cleans up a phone photo of a drawing (white paper, cropped, colours
+  kept apart as greys).
 - **Notes.** Text files in `/notes` (`.txt`, `.md`) have their own list and a Notes card
   on Home (now Books, Notes, Music, Settings). Line breaks are kept, `#` lines are bold
   headings, and a note opens at the top. The last book or note is still reopened after

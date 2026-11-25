@@ -6,10 +6,15 @@ make them; when you tag a release, rename that heading to the version and date.
 ## Unreleased
 
 ### Reader
-- Sleep screen: "Now reading" moves to the top; the logo is half size
-  (`duet_logo_small.h`, 90 px, made from the SVG) and sits centred between the
-  reading info and "Asleep". With no book open, the logo and sleep details are
-  centred together.
+- **Sleep screen shows your own pictures.** Put 600 x 800 JPG, PNG or BMP files in
+  `/wallpaper`; each sleep shows the next one in name order. A thin strip along the
+  bottom has "Press WAKE on the bottom edge" and the battery, and nothing about what
+  you were reading. No pictures: the Duet logo (`duet_logo_small.h`).
+  `tools/prepare-wallpaper.py` converts any picture or scan to the right size.
+- **Notes.** Text files in `/notes` (`.txt`, `.md`) have their own list and a Notes card
+  on Home (now Books, Notes, Music, Settings). Line breaks are kept, `#` lines are bold
+  headings, and a note opens at the top. The last book or note is still reopened after
+  sleep; `.duet` gains a 4th line for which kind it was (older files still work).
 
 ### Case
 - **Keys and switches reworked** (the v0.5 parts didn't fit):

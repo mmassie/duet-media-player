@@ -10,7 +10,12 @@
   Book card layout (FAT32):
     /books/NAME.epub     EPUB books (DRM-free)
     /books/NAME.txt      plain-text books (e.g. Project Gutenberg "Plain Text UTF-8")
-    /books/.duet         created automatically: last book + position
+    /notes/NAME.txt      notes (.txt or .md): a gym routine, lists... own list on Home
+    /wallpaper/NAME.jpg  pictures for the sleep screen (.jpg .png .bmp, 600 x 800):
+                         one per sleep, in name order. tools/prepare-wallpaper.py
+                         converts any picture to the right size.
+    /books/.duet         created automatically: last book or note + position
+    /books/.wall         created automatically: which picture was shown last
     /books/.settings     created automatically: sleep time, text size, refresh
     /books/.cache/       created automatically: converted EPUB text, page indexes and
                          each book's position. Safe to delete; it is rebuilt.
@@ -103,8 +108,13 @@ bool dirty = true;                    // the screen needs redrawing
 bool needFull = true;                 // ...with a full (flashing) refresh
 
 // ---------- book state ----------
+// Books and notes are read the same way; they live in different folders and lists.
+enum DocKind : uint8_t { DOC_BOOK, DOC_NOTE };
+DocKind bookKind = DOC_BOOK;          // what is open
+DocKind libKind = DOC_BOOK;           // which list the Library screen shows
+DocKind cacheKind = DOC_BOOK;         // whose names cachePath() builds (notes get an "n~" prefix)
 SdFile book;                          // the text being read (a .txt, or an EPUB's cached text)
-char bookName[64] = "";               // file name in /books, e.g. "Moby-Dick.epub"
+char bookName[64] = "";               // file name in /books or /notes, e.g. "Moby-Dick.epub"
 char bookTitle[96] = "";              // shown in the header
 char bookAuthor[48] = "";
 uint32_t bookSize = 0;
@@ -127,6 +137,7 @@ const int MAX_BOOKS = 120;
 BookEntry* lib = nullptr;
 int libCount = 0, libSel = 0;
 bool libLoaded = false;
+DocKind libLoadedKind = DOC_BOOK;     // which folder `lib` was read from
 
 // ---------- music state from the audio board ----------
 DuetStatus music = {};
@@ -225,7 +236,9 @@ int utf8ToAscii(const uint8_t* p, int avail, char* out, int* outLen) {
 // file offset where the next page begins.
 //
 // Text format (plain .txt files and converted EPUBs):
-//   blank line            paragraph break (a single newline is just a space)
+//   blank line            paragraph break (in a book a single newline is just a space;
+//                         in a note every line break is kept, and a line starting
+//                         with '#' is a bold heading, as in Markdown)
 //   '\f'                  chapter break: the chapter starts on a new page
 //   '\x01' at para start  heading: bold, centred
 //   '\x02' at para start  centred line (scene break)
@@ -263,6 +276,8 @@ uint32_t layoutPage(uint32_t start, bool draw) {
   bool centered = false, paraStart = true, pageHasText = false;
   int y = TOP + lineH;                 // baseline of the current line
   int newlines = 0;
+  const bool keepLines = bookKind == DOC_NOTE;
+  bool lineStart = true;               // notes: at the start of a line of the file
 
   auto flushLine = [&]() {
     if (draw && line.n) {
@@ -298,7 +313,23 @@ uint32_t layoutPage(uint32_t start, bool draw) {
       font = BODY; centered = false; paraStart = true;
       if (y > bottom) return start + i;
     }
+    else if (keepLines && newlines == 1 && (line.n || pageHasText)) {   // a note's line break
+      flushLine();
+      y += lineH;
+      font = BODY;
+      if (y > bottom) return start + i;
+    }
+    if (newlines) lineStart = true;
     newlines = 0;
+
+    if (keepLines && lineStart) {
+      lineStart = false;
+      if (c == '#') {                                  // "# Heading": bold, without the #s
+        while (i < len && buf[i] == '#') i++;
+        font = BOLD;
+        continue;
+      }
+    }
 
     if (paraStart) {
       paraStart = false;
@@ -432,8 +463,10 @@ void ensureCacheDir() {
   if (!display.getSdFat().exists(CACHE_DIR)) display.getSdFat().mkdir(CACHE_DIR);
 }
 
+const char* docDir(DocKind k) { return k == DOC_NOTE ? "/notes" : "/books"; }
+
 void cachePath(char* out, size_t cap, const char* name, const char* ext) {
-  snprintf(out, cap, "%s/%s%s", CACHE_DIR, name, ext);
+  snprintf(out, cap, "%s/%s%s%s", CACHE_DIR, cacheKind == DOC_NOTE ? "n~" : "", name, ext);
 }
 
 // Title / author for an EPUB from its .meta file (written after a successful conversion)
@@ -483,7 +516,7 @@ void epubProgress(int done, int total, void* ctx) {
 // Convert an EPUB to cached text if needed. On success fills bookTitle.
 bool prepareEpub(const char* name) {
   char epubPath[96];
-  snprintf(epubPath, sizeof(epubPath), "/books/%s", name);
+  snprintf(epubPath, sizeof(epubPath), "%s/%s", docDir(cacheKind), name);
   SdFile epub;
   if (!epub.open(epubPath, O_RDONLY)) { messageScreen("Can't open this book", name); waitForKey(); return false; }
   uint32_t esize = epub.fileSize();
@@ -720,6 +753,13 @@ void iconNote(int x, int y, uint16_t c) {                        // 48 x 44 pair
   display.fillRect(x + 41, y, 3, 30, c);
   thickLine(x + 15, y + 6, x + 41, y, 4, c);
 }
+void iconPage(int x, int y, uint16_t c, uint16_t bg) {           // 40 x 48 note page, corner turned
+  boxOutline(x, y, 40, 48, 3, c);
+  display.fillTriangle(x + 27, y, x + 40, y, x + 40, y + 13, bg);    // cut the corner...
+  display.fillTriangle(x + 27, y, x + 27, y + 13, x + 40, y + 13, c); // ...and fold it
+  for (int k = 0; k < 4; k++) display.fillRect(x + 8, y + 18 + k * 7, k == 3 ? 14 : 24, 3, c);
+}
+
 void iconSliders(int x, int y, uint16_t c, uint16_t bg) {        // 48 x 40 three sliders
   const int knob[3] = {12, 30, 20};
   for (int k = 0; k < 3; k++) {
@@ -1085,10 +1125,12 @@ bool readPos(const char* name, uint32_t* off, int* pct, uint32_t* seq) {
 void saveState() {
   stateDirty = false;
   if (!book.isOpen() || !bookName[0]) return;
+  cacheKind = bookKind;
   SdFile f;
   char line[128];
   if (f.open("/books/.duet", O_WRONLY | O_CREAT | O_TRUNC)) {
-    int n = snprintf(line, sizeof(line), "%s\n%lu\n%lu\n", bookName, (unsigned long)pageStart, (unsigned long)readSeq);
+    int n = snprintf(line, sizeof(line), "%s\n%lu\n%lu\n%c\n", bookName, (unsigned long)pageStart, (unsigned long)readSeq,
+                     bookKind == DOC_NOTE ? 'N' : 'B');
     f.write(line, n);
     f.close();
   }
@@ -1101,14 +1143,16 @@ void saveState() {
     f.close();
   }
   // keep the Library's row for this book current
-  for (int k = 0; libLoaded && k < libCount; k++)
+  for (int k = 0; libLoaded && libLoadedKind == bookKind && k < libCount; k++)
     if (strcmp(lib[k].file, bookName) == 0) { lib[k].pct = bookPercent(); lib[k].seq = bookSeq; }
 }
 
-// Opens a book at its saved place (or `fallbackOffset` if it has none yet)
-bool openBook(const char* name, uint32_t fallbackOffset) {
+// Opens a book or note. With usePos, at its saved place (or `fallbackOffset` if it has
+// none yet); without, at `fallbackOffset` (notes chosen from their list open at the top).
+bool openBook(DocKind kind, const char* name, uint32_t fallbackOffset, bool usePos) {
   if (stateDirty) saveState();
   if (book.isOpen()) book.close();
+  cacheKind = kind;
   char keep[64];
   strncpy(keep, name, sizeof(keep) - 1);               // `name` may point at bookName
   keep[sizeof(keep) - 1] = 0;
@@ -1117,17 +1161,19 @@ bool openBook(const char* name, uint32_t fallbackOffset) {
   char path[128];
   bool epub = endsWith(keep, ".epub");
   if (epub) {
-    if (!prepareEpub(keep)) return false;
+    if (!prepareEpub(keep)) { cacheKind = bookKind; return false; }
     cachePath(path, sizeof(path), keep, ".txt");
   } else {
-    snprintf(path, sizeof(path), "/books/%s", keep);
+    snprintf(path, sizeof(path), "%s/%s", docDir(kind), keep);
     strncpy(bookTitle, keep, sizeof(bookTitle) - 1);
     bookTitle[sizeof(bookTitle) - 1] = 0;
     char* dot = strrchr(bookTitle, '.'); if (dot) *dot = 0;
+    if (kind == DOC_NOTE) for (char* q = bookTitle; *q; q++) if (*q == '_' || *q == '-') *q = ' ';
   }
-  if (!book.open(path, O_RDONLY)) { messageScreen("Can't open this book", keep); waitForKey(); return false; }
+  if (!book.open(path, O_RDONLY)) { cacheKind = bookKind; messageScreen("Can't open this file", keep); waitForKey(); return false; }
   bookSize = book.fileSize();
   strcpy(bookName, keep);
+  bookKind = kind;
   if (!loadOrBuildIndex() || pageCount == 0) {
     book.close();
     bookName[0] = 0;
@@ -1137,7 +1183,7 @@ bool openBook(const char* name, uint32_t fallbackOffset) {
   }
   layoutStale = false;
   uint32_t offset = fallbackOffset;
-  readPos(keep, &offset, nullptr, nullptr);
+  if (usePos) readPos(keep, &offset, nullptr, nullptr);
   currentPage = pageForOffset(offset);
   pageStart = pages[currentPage];
   bookSeq = ++readSeq;
@@ -1157,8 +1203,10 @@ bool loadState() {
   uint32_t off = strtoul(nl + 1, nullptr, 10);
   char* nl2 = strchr(nl + 1, '\n');
   if (nl2) readSeq = strtoul(nl2 + 1, nullptr, 10);
+  char* nl3 = nl2 ? strchr(nl2 + 1, '\n') : nullptr;
+  DocKind kind = (nl3 && nl3[1] == 'N') ? DOC_NOTE : DOC_BOOK;   // older files have no 4th line: a book
   if (!data[0]) return false;
-  return openBook(data, off);
+  return openBook(kind, data, off, true);
 }
 
 // An EPUB's title and author for the Library: from the converted book's .meta if it
@@ -1183,7 +1231,7 @@ bool epubTitle(const char* name, char* title, size_t tcap, char* author, size_t 
     }
   }
   char epubPath[96];
-  snprintf(epubPath, sizeof(epubPath), "/books/%s", name);
+  snprintf(epubPath, sizeof(epubPath), "%s/%s", docDir(cacheKind), name);
   SdFile epub;
   if (!epub.open(epubPath, O_RDONLY)) return false;
   SdIn in; in.f = &epub;
@@ -1204,6 +1252,10 @@ bool epubTitle(const char* name, char* title, size_t tcap, char* author, size_t 
   return true;
 }
 
+int compareNotes(const void* a, const void* b) {       // notes: by title
+  return strcasecmp(((const BookEntry*)a)->title, ((const BookEntry*)b)->title);
+}
+
 int compareBooks(const void* a, const void* b) {       // most recently read first, then by title
   const BookEntry* x = (const BookEntry*)a;
   const BookEntry* y = (const BookEntry*)b;
@@ -1215,13 +1267,18 @@ void loadLibrary() {
   if (!lib) lib = (BookEntry*)malloc(MAX_BOOKS * sizeof(BookEntry));
   libCount = 0;
   libLoaded = true;
+  libLoadedKind = libKind;
+  libSel = 0;
   if (!lib) return;
+  bool notes = libKind == DOC_NOTE;
+  cacheKind = libKind;                                  // titles and positions of this list's files
   SdFile dir, entry;
-  if (!dir.open("/books", O_RDONLY)) return;
+  if (!dir.open(docDir(libKind), O_RDONLY)) { cacheKind = bookKind; return; }
   while (libCount < MAX_BOOKS && entry.openNext(&dir, O_RDONLY)) {
     char name[64];
     entry.getName(name, sizeof(name));
-    bool isBook = !entry.isDir() && name[0] != '.' && (endsWith(name, ".txt") || endsWith(name, ".epub"));
+    bool isBook = !entry.isDir() && name[0] != '.' &&
+                  (endsWith(name, ".txt") || (notes ? endsWith(name, ".md") : endsWith(name, ".epub")));
     entry.close();
     if (!isBook) continue;
     BookEntry& b = lib[libCount++];
@@ -1231,7 +1288,7 @@ void loadLibrary() {
     if (!(endsWith(name, ".epub") && epubTitle(name, title, sizeof(title), b.author, sizeof(b.author)))) {
       strncpy(title, name, sizeof(title) - 1); title[sizeof(title) - 1] = 0;
       char* dot = strrchr(title, '.'); if (dot) *dot = 0;
-      for (char* p = title; *p; p++) if (*p == '_') *p = ' ';
+      for (char* p = title; *p; p++) if (*p == '_' || (notes && *p == '-')) *p = ' ';
     }
     asciiClean(title, b.title, sizeof(b.title));
     int pct = -1; uint32_t seq = 0;
@@ -1239,26 +1296,30 @@ void loadLibrary() {
     b.pct = pct; b.seq = seq;
   }
   dir.close();
-  qsort(lib, libCount, sizeof(BookEntry), compareBooks);
-  libSel = 0;
-  for (int k = 0; k < libCount; k++) if (strcmp(lib[k].file, bookName) == 0) libSel = k;
+  cacheKind = bookKind;
+  qsort(lib, libCount, sizeof(BookEntry), notes ? compareNotes : compareBooks);
+  for (int k = 0; bookKind == libKind && k < libCount; k++) if (strcmp(lib[k].file, bookName) == 0) libSel = k;
 }
+
+bool isOpenDoc(const BookEntry& b) { return book.isOpen() && bookKind == libLoadedKind && strcmp(b.file, bookName) == 0; }
 
 const int LIB_ROWS = 10;
 
 // Same layout as the music lists: one row per book, what you are reading marked
 void drawLibrary() {
+  bool notes = libLoadedKind == DOC_NOTE;
   display.clearDisplay();
-  drawTopBar("Books", nullptr);
+  drawTopBar(notes ? "Notes" : "Books", nullptr);
   int x0 = 28, w = display.width() - 56;
-  drawText(BIG_BOLD, 28, 92, "Library");
+  drawText(BIG_BOLD, 28, 92, notes ? "Notes" : "Library");
   char t[40];
-  snprintf(t, sizeof(t), libCount == 1 ? "%d book" : "%d books", libCount);
+  if (notes) snprintf(t, sizeof(t), libCount == 1 ? "%d note" : "%d notes", libCount);
+  else snprintf(t, sizeof(t), libCount == 1 ? "%d book" : "%d books", libCount);
   drawTextRight(UI, display.width() - 28, 92, t);
   display.fillRect(x0, 108, w, 2, BLACK);
   if (libCount == 0) {
-    drawText(MENU, 28, 160, "No books yet.");
-    drawText(UI, 28, 196, "Copy .epub or .txt files into the /books folder");
+    drawText(MENU, 28, 160, notes ? "No notes yet." : "No books yet.");
+    drawText(UI, 28, 196, notes ? "Copy .txt or .md files into the /notes folder" : "Copy .epub or .txt files into the /books folder");
     drawText(UI, 28, 220, "on the card in the top slot.");
   }
   int page = libSel / LIB_ROWS;
@@ -1273,10 +1334,11 @@ void drawLibrary() {
     display.drawFastHLine(x0, y + 55, w, BLACK);
     display.setTextColor(ink);
 
-    // right: progress; the open book says so
-    bool open = book.isOpen() && strcmp(b.file, bookName) == 0;
+    // right: progress (books only); the open one says so
+    bool open = isOpenDoc(b);
     char st[20];
-    if (b.pct < 0) strcpy(st, "New");
+    if (notes) st[0] = 0;
+    else if (b.pct < 0) strcpy(st, "New");
     else if (b.pct >= 100) strcpy(st, "Finished");
     else snprintf(st, sizeof(st), "%d%%", b.pct);
     const GFXfont* rf = open ? UI_BOLD : UI;
@@ -1305,32 +1367,36 @@ void drawHome() {
   display.clearDisplay();
   drawTopBar("Home", nullptr);
   drawText(TITLE, 32, 108, "Duet");
-  char sub[3][96];
-  if (book.isOpen()) {
+  char sub[4][96];
+  if (book.isOpen() && bookKind == DOC_BOOK) {
     char t[72];
     fitText(UI, bookTitle, 300, t, sizeof(t));
     snprintf(sub[0], sizeof(sub[0]), "%s  -  %d%%", t, bookPercent());
   } else strcpy(sub[0], "Choose a book");
-  if (!musicOnline) strcpy(sub[1], "Off - flip the music switch");
-  else if (music.flags & FLAG_NO_CARD) strcpy(sub[1], "No music card");
-  else if (musicStarting() && !(music.flags & FLAG_BT_MODE)) strcpy(sub[1], "Starting...");
-  else if (btWaiting()) strcpy(sub[1], (music.flags & FLAG_BT_PAIRING) ? "Searching for headphones" : "Connecting to headphones");
-  else snprintf(sub[1], sizeof(sub[1]), "%s  -  %s", (music.flags & FLAG_PLAYING) ? "Playing" : "Paused", music.title);
-  strcpy(sub[2], "Output, headphones, sleep, text size");
-  const char* names[3] = {"Books", "Music", "Settings"};
+  if (book.isOpen() && bookKind == DOC_NOTE) fitText(UI, bookTitle, 400, sub[1], sizeof(sub[1]));
+  else strcpy(sub[1], "Routines, lists: text files in /notes");
+  if (!musicOnline) strcpy(sub[2], "Off - flip the music switch");
+  else if (music.flags & FLAG_NO_CARD) strcpy(sub[2], "No music card");
+  else if (musicStarting() && !(music.flags & FLAG_BT_MODE)) strcpy(sub[2], "Starting...");
+  else if (btWaiting()) strcpy(sub[2], (music.flags & FLAG_BT_PAIRING) ? "Searching for headphones" : "Connecting to headphones");
+  else snprintf(sub[2], sizeof(sub[2]), "%s  -  %s", (music.flags & FLAG_PLAYING) ? "Playing" : "Paused", music.title);
+  strcpy(sub[3], "Output, headphones, sleep, text size");
+  const char* names[4] = {"Books", "Notes", "Music", "Settings"};
 
-  for (int k = 0; k < 3; k++) {
-    int x = 32, w = display.width() - 64, y = 140 + k * 172, h = 156;
+  for (int k = 0; k < 4; k++) {
+    int x = 32, w = display.width() - 64, y = 128 + k * 134, h = 122;
     bool on = k == homeSel;
     uint16_t ink = on ? WHITE : BLACK;
     if (on) display.fillRect(x, y, w, h, BLACK);
     else boxOutline(x, y, w, h, 2, BLACK);
-    if (k == 0) iconBook(x + 24, y + 58, ink);
-    if (k == 1) iconNote(x + 24, y + 54, ink);
-    if (k == 2) iconSliders(x + 24, y + 58, ink, on ? BLACK : WHITE);
+    int iy = y + h / 2;
+    if (k == 0) iconBook(x + 24, iy - 20, ink);
+    if (k == 1) iconPage(x + 28, iy - 24, ink, on ? BLACK : WHITE);
+    if (k == 2) iconNote(x + 24, iy - 22, ink);
+    if (k == 3) iconSliders(x + 24, iy - 20, ink, on ? BLACK : WHITE);
     display.setTextColor(ink);
-    drawText(BIG_BOLD, x + 94, y + 78, names[k]);
-    drawFitted(UI, x + 94, y + 110, w - 94 - 56, sub[k]);
+    drawText(BIG_BOLD, x + 94, y + 62, names[k]);
+    drawFitted(UI, x + 94, y + 94, w - 94 - 56, sub[k]);
     iconChevron(x + w - 36, y + h / 2 - 12, 24, ink);
   }
   display.setTextColor(BLACK);
@@ -1767,7 +1833,7 @@ void gotoScreen(DuetScreen s) {
     layoutStale = false;
     needFull = true;
   }
-  if (s == SCR_LIBRARY && !libLoaded) loadLibrary();
+  if (s == SCR_LIBRARY && (!libLoaded || libLoadedKind != libKind)) loadLibrary();
   if (s == SCR_READER || screen == SCR_READER) needFull = true;   // a text page leaves ghosts: flash it clean
   screen = s;
   dirty = true;
@@ -1854,13 +1920,16 @@ void handleEvent(DuetEvent ev) {
   switch (screen) {
     case SCR_READER:
       if (step) turnPage(step);
-      else if (ev == EV_HOLD_L) gotoScreen(SCR_LIBRARY);
+      else if (ev == EV_HOLD_L) { libKind = bookKind; gotoScreen(SCR_LIBRARY); }
       else if (ev == EV_HOLD_R) gotoScreen(SCR_PLAYING);
       break;
 
     case SCR_HOME:
-      if (step) moveSel(homeSel, step, 0, 2);
-      else if (ev == EV_HOLD_R) gotoScreen(homeSel == 0 ? SCR_LIBRARY : homeSel == 1 ? SCR_PLAYING : SCR_SETTINGS);
+      if (step) moveSel(homeSel, step, 0, 3);
+      else if (ev == EV_HOLD_R) {
+        if (homeSel <= 1) { libKind = homeSel == 0 ? DOC_BOOK : DOC_NOTE; gotoScreen(SCR_LIBRARY); }
+        else gotoScreen(homeSel == 2 ? SCR_PLAYING : SCR_SETTINGS);
+      }
       else if (ev == EV_HOLD_L && book.isOpen()) gotoScreen(SCR_READER);
       break;
 
@@ -1868,10 +1937,10 @@ void handleEvent(DuetEvent ev) {
       if (step) moveSel(libSel, step, 0, libCount - 1);
       else if (ev == EV_HOLD_L) gotoScreen(SCR_HOME);
       else if (ev == EV_HOLD_R && libCount > 0) {
-        if (strcmp(lib[libSel].file, bookName) == 0 && book.isOpen()) { gotoScreen(SCR_READER); break; }
+        if (isOpenDoc(lib[libSel])) { gotoScreen(SCR_READER); break; }
         char name[64];
         strcpy(name, lib[libSel].file);
-        bool ok = openBook(name, 0);
+        bool ok = openBook(libLoadedKind, name, 0, libLoadedKind == DOC_BOOK);
         libLoaded = false;                             // titles, order and progress have changed
         lastActivity = millis();
         needFull = true;
@@ -1946,60 +2015,78 @@ bool musicChangeMatters(uint8_t ch) {
 // =====================================================================
 // Drawn in 8-level grey so it can carry the Duet logo. It is one full refresh
 // and the panel keeps it with the power off; waking starts again in black and white.
-// "Asleep", the wake hint and the battery. y is the baseline of "Asleep".
-void drawSleepInfo(int y) {
-  int cx = display.width() / 2;
-  drawTextCenter(TITLE_MED, cx, y, "Asleep");
-  drawTextCenter(UI, cx, y + 32, "Press WAKE on the bottom edge");
-  updateBattery(true);
-  if (battPct >= 0) {
-    char p[12];
-    snprintf(p, sizeof(p), "%d%%", battPct);
-    int w = 32 + textWidth(UI, p);
-    iconBattery(cx - w / 2, y + 54, battPct, 0);
-    drawText(UI, cx - w / 2 + 32, y + 67, p);
+// ---------- sleep screen: a picture from /wallpaper, a new one each time ----------
+const int MAX_WALLPAPERS = 100;
+
+bool isPicture(const char* n) {
+  return endsWith(n, ".jpg") || endsWith(n, ".jpeg") || endsWith(n, ".png") || endsWith(n, ".bmp") ||
+         endsWith(n, ".JPG") || endsWith(n, ".JPEG") || endsWith(n, ".PNG") || endsWith(n, ".BMP");
+}
+
+int comparePictures(const void* a, const void* b) { return strcasecmp((const char*)a, (const char*)b); }
+
+// Draws the picture after the one shown last time (name order). Skips any it can't draw
+// (a progressive JPEG, say). False if there is none to show.
+bool drawWallpaper() {
+  SdFile dir, entry;
+  if (!dir.open("/wallpaper", O_RDONLY)) return false;
+  char (*names)[64] = (char (*)[64])malloc(MAX_WALLPAPERS * 64);
+  if (!names) { dir.close(); return false; }
+  int n = 0;
+  while (n < MAX_WALLPAPERS && entry.openNext(&dir, O_RDONLY)) {
+    entry.getName(names[n], 64);
+    bool ok = !entry.isDir() && names[n][0] != '.' && isPicture(names[n]);   // "._x.jpg" is macOS clutter
+    entry.close();
+    if (ok) n++;
   }
+  dir.close();
+  qsort(names, n, 64, comparePictures);           // the card's own order is whatever order they were copied in
+
+  int last = -1;
+  SdFile f;
+  if (f.open("/books/.wall", O_RDONLY)) { char d[12] = {0}; f.read(d, sizeof(d) - 1); f.close(); last = atoi(d); }
+  bool shown = false;
+  for (int tries = 0; tries < n && tries < 4 && !shown; tries++) {
+    int k = (last + 1 + tries) % n;
+    char path[80];
+    snprintf(path, sizeof(path), "/wallpaper/%s", names[k]);
+    Image::Format fmt = endsWith(path, ".png") || endsWith(path, ".PNG") ? Image::PNG :
+                        endsWith(path, ".bmp") || endsWith(path, ".BMP") ? Image::BMP : Image::JPG;
+    display.clearDisplay();
+    shown = display.image.draw(path, fmt, Image::Center, true, false);
+    if (shown && f.open("/books/.wall", O_WRONLY | O_CREAT | O_TRUNC)) {
+      char d[12]; int len = snprintf(d, sizeof(d), "%d\n", k); f.write(d, len); f.close();
+    }
+  }
+  free(names);
+  if (!shown) display.clearDisplay();
+  return shown;
 }
 
 void drawSmallLogo(int y) {
   display.image.draw(duet_logo_small, (display.width() - DUET_LOGO_SMALL_W) / 2, y, DUET_LOGO_SMALL_W, DUET_LOGO_SMALL_H);
 }
 
+// The picture fills the screen; a thin white strip along the bottom carries how to wake
+// it (left) and the battery (right). Nothing about what you were reading.
 void drawSleepScreen() {
-  const uint16_t INK = 0;                               // grey mode: 0 = black ... 7 = white
-  const int ASLEEP_CAP = 26;                            // height of "Asleep" above its baseline
+  const uint16_t INK = 0, PAPER = 7;                    // grey mode: 0 = black ... 7 = white
+  const int STRIP = 36;
   display.selectDisplayMode(INKPLATE_3BIT);
   display.clearDisplay();
+  int W = display.width(), H = display.height();
+  if (!drawWallpaper()) drawSmallLogo((H - STRIP - DUET_LOGO_SMALL_H) / 2);
+  display.fillRect(0, H - STRIP, W, STRIP, PAPER);
   display.setTextColor(INK);
-  int W = display.width(), H = display.height(), cx = W / 2;
-  if (book.isOpen()) {
-    // what you're reading, front and centre at the top
-    drawTextCenter(UI_BOLD, cx, 96, "N O W   R E A D I N G");
-    int lines = drawWrapped(TITLE, bookTitle, 70, 158, W - 140, 2, true);
-    int y = 158 + (lines - 1) * TITLE->yAdvance + 46;
-    if (bookAuthor[0]) {
-      char a[64];
-      fitText(MENU, bookAuthor, W - 160, a, sizeof(a));
-      drawTextCenter(MENU, cx, y, a);
-      y += 40;
-    }
-    boxOutline(cx - 120, y, 240, 12, 2, INK);
-    display.fillRect(cx - 120, y, 240 * bookPercent() / 100, 12, INK);
-    char t[24];
-    snprintf(t, sizeof(t), "%d%% read", bookPercent());
-    drawTextCenter(UI, cx, y + 38, t);
-    // the sleep details near the bottom, the logo centred in the space between
-    int infoY = H - 134;
-    int above = y + 38;                                 // baseline of "% read"
-    int below = infoY - ASLEEP_CAP;                     // top of "Asleep"
-    drawSmallLogo((above + below) / 2 - DUET_LOGO_SMALL_H / 2);
-    drawSleepInfo(infoY);
-  } else {
-    // no book: logo and sleep details as one group, centred on the screen
-    const int GROUP_H = DUET_LOGO_SMALL_H + 56 + 70;
-    int top = (H - GROUP_H) / 2;
-    drawSmallLogo(top);
-    drawSleepInfo(top + DUET_LOGO_SMALL_H + 56);
+  int base = H - 12;
+  drawText(UI, 16, base, "Press WAKE on the bottom edge");
+  updateBattery(true);
+  if (battPct >= 0) {
+    char p[12];
+    snprintf(p, sizeof(p), "%d%%", battPct);
+    int tw = textWidth(UI, p);
+    drawText(UI, W - 16 - tw, base, p);
+    iconBattery(W - 16 - tw - 32, base - 13, battPct, INK);
   }
   display.display();
 }

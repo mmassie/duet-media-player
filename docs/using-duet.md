@@ -8,10 +8,17 @@ Format both cards FAT32.
 Book card (Inkplate, top edge)     Music card (#4682, right side)
 /books/                            /music/Album name/01 Song.mp3   ← each folder is an album
   Moby-Dick.epub                   /music/Artist/Album/01 Song.mp3 ← up to 3 folders deep
-  Some Notes.txt                   /music/Loose song.mp3
+  Pride and Prejudice.txt          /music/Loose song.mp3
   .duet    (auto: bookmark)        /bt.txt   ← optional, one line: the start of your headphones'
-  .cache/  (auto: converted EPUBs            Bluetooth name. Only if Duet pairs with the wrong device.
+  .wall    (auto: last picture)              Bluetooth name. Only if Duet pairs with the wrong device.
+  .cache/  (auto: converted EPUBs
             + page indexes — safe to delete)
+/notes/
+  gym-routine.txt
+  groceries.md
+/wallpaper/
+  drawing-01.jpg                   ← 600 x 800 pictures for the sleep screen
+  drawing-02.jpg
 ```
 
 ## Books
@@ -28,6 +35,35 @@ The built-in fonts are plain ASCII, so accented letters show without their accen
 DRM-protected and will show "This book is DRM-protected".
 
 ![Library screen](images/ui-library.png)
+
+## Notes
+
+Text files in `/notes` (`.txt` or `.md`) get their own list on Home, in name order.
+Unlike books, every line break is kept, so lists and routines look the way you typed
+them, and a line starting with `#` is a bold heading. A note opens at the top each time
+you pick it from the list; if the reader goes to sleep while a note is open, it wakes
+on the same page. Dashes and underscores in file names show as spaces
+(`gym-routine.txt` → "gym routine").
+
+## Sleep screen
+
+When it goes to sleep, Duet shows a picture from `/wallpaper`, a different one each
+time, in name order. A thin strip along the bottom says how to wake it and shows the
+battery; nothing about what you were reading. With no pictures on the card it shows
+the Duet logo.
+
+Pictures should be **600 × 800** (portrait) JPG, PNG or BMP. Smaller ones are centred
+on white; bigger ones are cut off at the right and bottom; progressive JPEGs are
+skipped. The easiest way to get them right is the helper script, which needs Pillow
+(`pip install pillow`):
+
+```
+python3 tools/prepare-wallpaper.py ~/Scans/*.jpg --out /Volumes/BOOKS/wallpaper
+```
+
+It turns each picture greyscale, fits the whole thing on a 600 × 800 white page (or
+`--fill` to crop it to fill the screen, `--rotate` to turn landscape pictures a quarter
+turn), brightens grey scanner paper to white, and saves a JPEG the Inkplate can draw.
 
 ## Music
 

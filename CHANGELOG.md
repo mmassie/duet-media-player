@@ -5,6 +5,13 @@ make them; when you tag a release, rename that heading to the version and date.
 
 ## Unreleased
 
+### Audio
+- **Link diagnostics.** The Feather's red LED blinks three times at power-on, then
+  flickers whenever the Inkplate talks to it (one blip every 2 s if nothing is). The
+  serial monitor (115200 baud) shows a startup summary (battery voltage at BAT, I2C
+  address and pins, music card, output) and a status line every 5 s, including how many
+  messages came from the Inkplate.
+
 ### Reader
 - **Sleep screen shows your own pictures.** Put 600 x 800 JPG, PNG or BMP files in
   `/wallpaper`; each sleep shows the next one in name order. A thin strip along the

@@ -57,6 +57,8 @@ const int PIN_I2C_SCL  = 22;  // -> Qwiic SCL (yellow)
 const int PIN_BTN_PREV = 27;
 const int PIN_BTN_PLAY = 32;
 const int PIN_BTN_NEXT = 14;
+const int PIN_LED      = 13;  // the Feather's red LED: link diagnostics (see diagLoop)
+const int PIN_VBAT     = 35;  // A13: the Feather's battery voltage, halved on the board
 
 // ---------- limits ----------
 const int MAX_TRACKS = 600;             // tracks indexed from the card
@@ -658,11 +660,19 @@ uint8_t nextReply[DUET_REPLY_LEN];      // what the next read returns
 bool starting = true;                   // setup() is still reading the card
 bool haveSource = false;                // source.index() is valid
 
+// Diagnostics: how often the Inkplate talks to us (shown on the LED and the serial monitor)
+volatile uint32_t diagMessages = 0;     // messages from the Inkplate since the last report
+volatile uint32_t diagLastAt = 0;       // millis() of the latest one
+volatile uint8_t diagLastCmd = 0;
+
 void onI2CReceive(int n) {
   uint8_t b[3] = {0, 0, 0};
   int got = 0;
   while (Wire.available()) { uint8_t c = Wire.read(); if (got < 3) b[got++] = c; }
   if (got == 0) return;
+  diagMessages++;
+  diagLastAt = millis();
+  diagLastCmd = b[0];
   uint16_t arg = b[1] | (b[2] << 8);
   uint8_t out[DUET_REPLY_LEN] = {0};
 
@@ -786,9 +796,39 @@ void pollButtons() {
 // =====================================================================
 // setup / loop
 // =====================================================================
+// ---------- diagnostics ----------
+float batteryVolts() { return analogReadMilliVolts(PIN_VBAT) * 2 / 1000.0f; }
+
+// LED: three quick blinks at power-on. Then it flickers with every message from the
+// Inkplate; with none for 2 s it gives one short blip every 2 s ("running, but nobody
+// is talking to me"). Every 5 s a status line goes to the serial monitor (115200 baud).
+void diagLoop() {
+  uint32_t now = millis();
+  bool talking = now - diagLastAt < 2000;
+  bool on = talking ? (now - diagLastAt < 40) : (now % 2000 < 60);
+  digitalWrite(PIN_LED, on ? HIGH : LOW);
+
+  static uint32_t lastReport = 0;
+  if (now - lastReport < 5000) return;
+  lastReport = now;
+  uint32_t msgs = diagMessages;
+  diagMessages = 0;
+  Serial.printf("[%lus] battery %.2f V | card: %d tracks | %s%s | ", (unsigned long)(now / 1000), batteryVolts(), trackCount,
+                btMode ? (btReady() ? "Bluetooth, connected" : "Bluetooth, waiting") : "headphone jack",
+                haveMusic && player.isActive() ? ", playing" : "");
+  if (msgs) Serial.printf("I2C: %lu messages from the Inkplate in 5 s (last command %u)\n", (unsigned long)msgs, diagLastCmd);
+  else Serial.println("I2C: NO messages from the Inkplate. Check Qwiic blue -> SDA (GPIO 23), yellow -> SCL (GPIO 22), "
+                      "black -> GND, and that the Inkplate is running the Duet reader.");
+}
+
 void setup() {
   Serial.begin(115200);
   AudioToolsLogger.begin(Serial, AudioToolsLogLevel::Warning);
+  pinMode(PIN_LED, OUTPUT);
+  Serial.println();
+  Serial.println("Duet audio: starting");
+  Serial.printf("  battery: %.2f V at the Feather's BAT pin\n", batteryVolts());
+  Serial.printf("  reset reason: %d\n", (int)esp_reset_reason());
 
   pinMode(PIN_BTN_PREV, INPUT_PULLUP);
   pinMode(PIN_BTN_PLAY, INPUT_PULLUP);
@@ -806,7 +846,10 @@ void setup() {
   memcpy(nextReply, &status, sizeof(nextReply));
   Wire.onReceive(onI2CReceive);
   Wire.onRequest(onI2CRequest);
-  Wire.begin((uint8_t)DUET_AUDIO_ADDR, PIN_I2C_SDA, PIN_I2C_SCL, 100000);
+  bool linkOk = Wire.begin((uint8_t)DUET_AUDIO_ADDR, PIN_I2C_SDA, PIN_I2C_SCL, 100000);
+  Serial.printf("  I2C: answering at 0x%02X on SDA %d / SCL %d: %s\n", DUET_AUDIO_ADDR, PIN_I2C_SDA, PIN_I2C_SCL,
+                linkOk ? "ok" : "FAILED to start");
+  for (int k = 0; k < 3; k++) { digitalWrite(PIN_LED, HIGH); delay(120); digitalWrite(PIN_LED, LOW); delay(120); }
 
   int found = 0;
   if (SD.begin(PIN_SD_CS)) {
@@ -814,6 +857,8 @@ void setup() {
     found = buildIndex();
   }
   trackCount = found;
+  if (!SD.cardType()) Serial.printf("  music card: NOT found (microSD CS on GPIO %d; SCK 5, MOSI 18, MISO 19)\n", PIN_SD_CS);
+  else Serial.printf("  music card: found, %d MP3s in %s\n", found, MUSIC_DIR);
   if (found > 0) {
     buildFolders(found);
     playOrder = (uint16_t*)malloc(found * sizeof(uint16_t));
@@ -849,9 +894,11 @@ void setup() {
   if (!haveMusic) strncpy(title, "No music card", DUET_TITLE_LEN - 1);
   starting = false;
   publishStatus();
+  Serial.printf("  output: %s\nDuet audio: ready\n", btMode ? "Bluetooth" : "headphone jack");
 }
 
 void loop() {
+  diagLoop();
   uint8_t cmd; uint16_t arg;
   while (takeCommand(cmd, arg)) handleCommand(cmd, arg);
   pollButtons();

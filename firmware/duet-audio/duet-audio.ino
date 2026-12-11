@@ -259,6 +259,7 @@ void trackDisplayName(int i, char* out, size_t cap) {
 // Audio source: hands the player one file at a time from the index
 // =====================================================================
 uint32_t resumePos = 0;                 // byte offset to continue from (set once at boot)
+const char* changeWhy = nullptr;        // why the next track opens: logged to the serial monitor
 int resumeIndex = -1;
 
 // Shuffle plays every track once in a random order, so "previous" really goes back
@@ -362,10 +363,22 @@ void setTitleFromIndex(int i) {
 }
 
 Stream* DuetSource::open(int i) {
+  // Log why the track changes: a key, the Inkplate, the end of the file, or the player
+  // giving up on a file that stopped delivering audio (it moves on after 0.5 s of nothing)
+  uint32_t prevPos = file ? file.position() : 0, prevSize = fileSize;
+  if (cur >= 0) {
+    if (changeWhy) Serial.printf("track %d -> %d: %s\n", cur, i, changeWhy);
+    else if (prevSize && prevPos + 4096 >= prevSize) Serial.printf("track %d -> %d: previous track finished\n", cur, i);
+    else Serial.printf("track %d -> %d: AUTO-SKIP - no audio for 0.5 s, stopped at byte %lu of %lu (%lu%%)\n", cur, i,
+                       (unsigned long)prevPos, (unsigned long)prevSize, (unsigned long)(prevSize ? (uint64_t)prevPos * 100 / prevSize : 0));
+  }
+  changeWhy = nullptr;
   if (file) file.close();
   char path[200];
   snprintf(path, sizeof(path), "%s/%s", MUSIC_DIR, trackPath(i));
   file = SD.open(path);
+  if (file) Serial.printf("  playing %s (%lu bytes)\n", path, (unsigned long)file.size());
+  else Serial.printf("  could NOT open %s\n", path);
   cur = i;
   fileSize = file ? file.size() : 0;
   audioStart = 0;
@@ -781,14 +794,17 @@ int pollButton(Button& b, uint32_t holdMs, bool repeat) {
 
 void pollButtons() {
   int p = pollButton(bPrev, 600, true);
-  if (p == 1) handleCommand(CMD_PREV, 0);
+  if (p) Serial.printf("chin key PREV (GPIO %d): %s\n", PIN_BTN_PREV, p == 1 ? "pressed" : "held (volume down)");
+  if (p == 1) { changeWhy = "chin key PREV"; handleCommand(CMD_PREV, 0); }
   if (p == 2) handleCommand(CMD_VOL_DOWN, 0);
 
   int n = pollButton(bNext, 600, true);
-  if (n == 1) handleCommand(CMD_NEXT, 0);
+  if (n) Serial.printf("chin key NEXT (GPIO %d): %s\n", PIN_BTN_NEXT, n == 1 ? "pressed" : "held (volume up)");
+  if (n == 1) { changeWhy = "chin key NEXT"; handleCommand(CMD_NEXT, 0); }
   if (n == 2) handleCommand(CMD_VOL_UP, 0);
 
   int y = pollButton(bPlay, 2000, false);
+  if (y) Serial.printf("chin key PLAY (GPIO %d): %s\n", PIN_BTN_PLAY, y == 1 ? "pressed" : "held (switch output)");
   if (y == 1) handleCommand(CMD_PLAY_PAUSE, 0);
   if (y == 2) handleCommand(CMD_TOGGLE_OUTPUT, 0);
 }
@@ -900,7 +916,12 @@ void setup() {
 void loop() {
   diagLoop();
   uint8_t cmd; uint16_t arg;
-  while (takeCommand(cmd, arg)) handleCommand(cmd, arg);
+  while (takeCommand(cmd, arg)) {
+    Serial.printf("command %u (arg %u) from the %s\n", cmd, arg, btMode ? "Inkplate or headphone buttons" : "Inkplate");
+    if (cmd == CMD_NEXT || cmd == CMD_PREV || cmd == CMD_PLAY_INDEX)
+      changeWhy = btMode ? "command from the Inkplate or headphone buttons" : "command from the Inkplate";
+    handleCommand(cmd, arg);
+  }
   pollButtons();
 
   // In Bluetooth mode only feed audio once the headphones are taking it

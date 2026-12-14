@@ -11,7 +11,7 @@ Book card (Inkplate, top edge)     Music card (#4682, right side)
   Pride and Prejudice.txt          /music/Loose song.mp3
   .duet    (auto: bookmark)        /bt.txt   ← optional, one line: the start of your headphones'
   .wall    (auto: last picture)              Bluetooth name. Only if Duet pairs with the wrong device.
-  .cache/  (auto: converted EPUBs
+  .cache/  (auto: converted EPUBs, covers
             + page indexes — safe to delete)
 /notes/
   gym-routine.txt
@@ -36,6 +36,19 @@ DRM-protected and will show "This book is DRM-protected".
 
 ![Library screen](images/ui-library.png)
 
+### Covers
+
+A book you open for the first time starts on its **cover**, in 8 greys, shrunk to fit
+the screen. Press R for page 1; on page 1, L goes back to the cover. Books you have
+already started open where you left off, as before.
+
+Nothing to prepare: the reader finds the cover the way other e-readers do (the book's
+own cover setting, else its cover page, else a picture called "cover", else a first
+page that is just a picture) and copies it out of the EPUB the first time it prepares
+the book. JPEG and PNG covers of any size are drawn. A progressive JPEG is drawn from
+the small preview stored inside it, so it looks softer than the rest. A book whose
+cover is a GIF, an SVG or a print-style (CMYK) JPEG opens at page 1.
+
 ## Notes
 
 Text files in `/notes` (`.txt` or `.md`) get their own list on Home, in name order.
@@ -53,8 +66,8 @@ battery; nothing about what you were reading. With no pictures on the card it sh
 the Duet logo.
 
 Pictures should be **600 × 800** (portrait) JPG, PNG or BMP. Smaller ones are centred
-on white; bigger ones are cut off at the right and bottom; progressive JPEGs are
-skipped. The easiest way to get them right is the helper script, which needs Pillow
+on white; bigger ones are cut off at the right and bottom; progressive and greyscale
+(1-channel) JPEGs are skipped. The easiest way to get them right is the helper script, which needs Pillow
 (`pip install pillow`):
 
 ```

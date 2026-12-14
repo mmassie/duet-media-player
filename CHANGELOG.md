@@ -5,6 +5,8 @@ make them; when you tag a release, rename that heading to the version and date.
 
 ## Unreleased
 
+## v0.6 — 2026-12-14
+
 ### Audio
 - **Link diagnostics.** The Feather's red LED blinks three times at power-on, then
   flickers whenever the Inkplate talks to it (one blip every 2 s if nothing is). The
@@ -13,6 +15,20 @@ make them; when you tag a release, rename that heading to the version and date.
   messages came from the Inkplate.
 
 ### Reader
+- **Book covers.** A book opened for the first time starts on its cover, in 8 greys;
+  R goes to page 1, and L on page 1 goes back to the cover. Nothing to prepare on a
+  computer. The EPUB code finds the cover the way readers do (EPUB 3 `cover-image`,
+  EPUB 2 `<meta name="cover">`, the guide's cover page, an image named "cover", a
+  picture-only first page) and copies it to `.cache/NAME.cover` when the book is
+  prepared (books prepared earlier get theirs on their next open). `src/cover/` shrinks
+  it to fit and dithers it. JPEGs of any size and kind are decoded straight from the
+  card by **JPEGDEC** (new library: the Inkplate library's decoder can't shrink and
+  refuses greyscale and progressive JPEGs; a progressive one is drawn from its 1/8-size
+  preview); PNGs of any size by pngle (inside the Inkplate library). GIF, SVG and CMYK
+  covers aren't drawn: those books open at page 1.
+- **Fix: wallpapers from `prepare-wallpaper.py` were never shown.** It saved greyscale
+  (1-channel) JPEGs, which the Inkplate's JPEG decoder refuses, so the sleep screen fell
+  back to the logo. It now saves the grey picture with three channels.
 - **Sleep screen shows your own pictures.** Put 600 x 800 JPG, PNG or BMP files in
   `/wallpaper`; each sleep shows the next one in name order. A thin strip along the
   bottom has "Press WAKE on the bottom edge" and the battery, and nothing about what

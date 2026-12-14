@@ -3,7 +3,7 @@
 
     python3 tools/prepare-wallpaper.py ~/Pictures/art/*.jpg --out /Volumes/BOOKS/wallpaper
 
-Each picture is saved as a 600 x 800 greyscale baseline JPEG, the size and kind of
+Each picture is saved as a 600 x 800 grey baseline JPEG (3 channels), the size and kind of
 JPEG the Inkplate draws directly. By default the whole picture is kept and centred on
 white (right for artwork); --fill crops it to fill the screen instead (right for photos).
 
@@ -75,7 +75,9 @@ def prepare(src: pathlib.Path, out_dir: pathlib.Path, fill: bool, rotate: bool, 
         page.paste(im, ((W - im.width) // 2, (H - im.height) // 2))
         im = page
     out = out_dir / (src.stem + ".jpg")
-    im.save(out, "JPEG", quality=92, progressive=False, optimize=True)   # the Inkplate can't draw progressive JPEGs
+    # The Inkplate's JPEG decoder refuses progressive JPEGs and 1-channel (greyscale)
+    # ones, so the grey picture is saved with three channels.
+    im.convert("RGB").save(out, "JPEG", quality=92, progressive=False, optimize=True)
     return out
 
 

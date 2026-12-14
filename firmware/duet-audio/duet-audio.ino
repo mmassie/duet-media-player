@@ -1,5 +1,5 @@
 /*
-  Duet — audio board firmware (Adafruit HUZZAH32 / ESP32 Feather)   v0.5
+  Duet — audio board firmware (Adafruit HUZZAH32 / ESP32 Feather)   v0.6
 
   Plays MP3s from a microSD card to EITHER:
     - the UDA1334A DAC's 3.5 mm headphone jack (I2S), or

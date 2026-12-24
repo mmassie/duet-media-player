@@ -921,7 +921,9 @@ void drawContents() {
   drawTextRight(UI, display.width() - 28, 92, t);
   display.fillRect(x0, 108, w, 2, BLACK);
   if (!paper.sections) drawText(MENU, 28, 160, "No new stories today.");
-  int page = tdContents / ROWS;
+  int pages_ = paper.sections ? (paper.sections + ROWS - 1) / ROWS : 1;
+  int page = tdContents >= paper.sections ? pages_ - 1 : tdContents / ROWS;
+  int next = paper.sections ? 110 : 180;               // where the row after the sections goes
   for (int r = 0; r < ROWS; r++) {
     int s = page * ROWS + r;
     if (s >= paper.sections) break;
@@ -938,10 +940,16 @@ void drawContents() {
     drawFitted(MENU, x0 + 14, y + 70, w - 60, top.title);
     drawFitted(UI, x0 + 14, y + 98, w - 60, top.feed);
     iconChevron(x0 + w - 26, y + H / 2 - 12, 20, ink);
+    next = y + H;
   }
-  display.setTextColor(BLACK);
-  if (paper.failed) { snprintf(t, sizeof(t), paper.failed == 1 ? "%d feed didn't answer" : "%d feeds didn't answer", paper.failed); drawText(UI, 28, 722, t); }
-  pageIndicator(page, (paper.sections + ROWS - 1) / ROWS, 722);
+  if (page == pages_ - 1) {                            // the last row fetches the paper again
+    bool on = tdContents == paper.sections;
+    if (on) display.fillRect(x0, next, w, 44, BLACK);
+    display.setTextColor(on ? WHITE : BLACK);
+    drawText(UI_BOLD, x0 + 14, next + 29, "Download again");
+    if (paper.failed) { snprintf(t, sizeof(t), paper.failed == 1 ? "%d feed didn't answer" : "%d feeds didn't answer", paper.failed); drawTextRight(UI, x0 + w - 14, next + 29, t); }
+    display.setTextColor(BLACK);
+  } else pageIndicator(page, pages_, 722);
   drawHints("[L][R] move", "hold [R] open", dayPages ? "hold [L] front page" : "hold [L] home");
 }
 
@@ -1121,8 +1129,8 @@ void handleToday(DuetEvent ev) {
 
     case TV_CONTENTS:
       if (step < 0 && tdContents == 0 && dayPages) { tdView = TV_DAY; tdDayPage = dayPages - 1; needFull = true; }
-      else if (step) moveSel(tdContents, step, 0, paper.sections - 1);
-      else if (ev == EV_HOLD_R) { if (paper.sections) openSection(tdContents); }
+      else if (step) moveSel(tdContents, step, 0, paper.sections);   // the row after the last section = download again
+      else if (ev == EV_HOLD_R) { if (tdContents < paper.sections) openSection(tdContents); else downloadAndShow(); }
       else if (ev == EV_HOLD_L) { if (dayPages) { tdView = TV_DAY; tdDayPage = 0; needFull = true; } else gotoScreen(SCR_HOME); }
       break;
 
@@ -1164,7 +1172,7 @@ bool resumeToday() {                                   // true if it woke up in 
   todaySaved.valid = 0;
   if (!p.valid || !loadPaper() || paper.day != p.day) return false;
   tdView = (TodayView)p.view; tdDayPage = p.dayPage; tdSection = p.section; tdContents = 0; tdSel = p.sel;
-  if (tdView == TV_CONTENTS) { tdContents = p.sel < paper.sections ? p.sel : 0; tdSel = 0; }
+  if (tdView == TV_CONTENTS) { tdContents = p.sel <= paper.sections ? p.sel : 0; tdSel = 0; }
   if (tdView == TV_DAY && tdDayPage >= dayPages) tdView = TV_CONTENTS;
   if ((tdView == TV_LIST || tdView == TV_STORY) && (tdSection >= paper.sections || tdSel > sectionCount(tdSection))) tdView = TV_CONTENTS;
   if (tdView == TV_STORY) { if (tdSel < sectionCount(tdSection)) openStory(storyOrder[sectionFirst[tdSection] + tdSel], p.page); else tdView = TV_LIST; }

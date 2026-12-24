@@ -28,7 +28,8 @@ and takes it out of `setup.txt`.
 ## What you get
 
 - The first paper has the last two days of stories. After that, each paper has only what
-  you haven't had before. Downloading again on the same day gives you the whole day.
+  you haven't had before. Downloading again on the same day gives you the whole day:
+  choose **Download again** at the end of the contents page, or hold **R** on the front page.
 - Duet shows whatever text the feed carries. Some feeds send full articles, others an
   excerpt or just a headline. Pictures are skipped.
 - `today/log.txt` lists every feed with how many stories it gave, or why it failed. That

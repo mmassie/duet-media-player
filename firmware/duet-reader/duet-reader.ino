@@ -80,7 +80,7 @@
 
 Inkplate display(INKPLATE_1BIT);
 
-const char* DUET_VERSION = "0.7";
+const char* DUET_VERSION = "0.7.1";
 
 // ---------- fixed settings ----------
 const uint8_t ROTATION = 1;           // portrait, matches the Duet case (3 = upside-down)

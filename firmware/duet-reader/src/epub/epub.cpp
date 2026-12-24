@@ -418,6 +418,152 @@ bool sinkHtml(const uint8_t* data, size_t len, void* ctx) {
   return !h->w->failed;
 }
 
+// zip -> META-INF/container.xml -> the OPF package file (its text and its folder)
+EpubResult openPackage(EpubIn& in, std::vector<ZipEntry>& zip, std::string& opf, std::string& baseDir) {
+  if (!readCentralDirectory(in, zip)) return EPUB_NOT_ZIP;
+  std::string xml;
+  if (!extractString(in, zip, "META-INF/container.xml", xml)) return EPUB_NO_CONTAINER;
+  std::string opfPath;
+  forEachTag(xml, [&](const Tag& t, const std::string&) {
+    if (opfPath.empty() && !t.closing && t.name == "rootfile") opfPath = t.attr("full-path");
+  });
+  if (opfPath.empty() || !extractString(in, zip, opfPath, opf)) return EPUB_NO_OPF;
+  baseDir = opfPath.substr(0, opfPath.rfind('/') + 1);
+  return EPUB_OK;
+}
+
+// ------------------------------------------------------------------ cover ----
+std::string lower(std::string s) { for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }
+
+bool hasToken(const std::string& list, const char* token) {      // space-separated list
+  size_t n = strlen(token), i = 0;
+  while ((i = list.find(token, i)) != std::string::npos) {
+    bool startOk = i == 0 || isspace((unsigned char)list[i - 1]);
+    bool endOk = i + n == list.size() || isspace((unsigned char)list[i + n]);
+    if (startOk && endOk) return true;
+    i += n;
+  }
+  return false;
+}
+
+bool looksLikeImage(const std::string& type, const std::string& href) {
+  if (lower(type).compare(0, 6, "image/") == 0) return lower(type).find("svg") == std::string::npos;
+  std::string h = lower(href);
+  size_t q = h.find_first_of("?#"); if (q != std::string::npos) h = h.substr(0, q);
+  for (const char* ext : {".jpg", ".jpeg", ".png", ".gif"})
+    if (h.size() >= strlen(ext) && h.compare(h.size() - strlen(ext), strlen(ext), ext) == 0) return true;
+  return false;
+}
+
+bool looksLikePage(const std::string& type, const std::string& href) {
+  std::string t = lower(type), h = lower(href);
+  return t.find("html") != std::string::npos || h.find(".htm") != std::string::npos;
+}
+
+// The first picture on an XHTML page (<img src> or SVG <image xlink:href>), as a zip
+// path, and how much text the page has besides it.
+bool pictureOnPage(EpubIn& in, const std::vector<ZipEntry>& zip, const std::string& page, std::string& img, size_t& textChars) {
+  std::string html;
+  img.clear(); textChars = 0;
+  if (!extractString(in, zip, page, html)) return false;
+  std::string dir = page.substr(0, page.rfind('/') + 1);
+  bool inBody = false; int skip = 0;
+  forEachTag(html, [&](const Tag& t, const std::string& text) {
+    if (t.name == "body") inBody = !t.closing;
+    if (t.name == "style" || t.name == "script" || t.name == "head") { if (!t.selfClosing) skip += t.closing ? -1 : 1; }
+    if (!t.closing && img.empty()) {
+      std::string src = t.name == "img" ? t.attr("src") : t.name == "image" ? t.attr("href") : "";
+      if (!src.empty() && src.compare(0, 5, "data:") != 0) img = resolvePath(dir, src);
+    }
+    if (inBody && skip <= 0) for (char c : text) if (!isspace((unsigned char)c)) textChars++;
+  });
+  return !img.empty();
+}
+
+// Where the cover picture is in the zip, or "" if the book names none. See epub.h.
+std::string findCover(EpubIn& in, const std::vector<ZipEntry>& zip, const std::string& opf, const std::string& baseDir) {
+  struct Item { std::string id, href, type, props; };
+  std::vector<Item> manifest;
+  std::vector<std::string> spine;
+  std::string metaCover, guideCover;
+  forEachTag(opf, [&](const Tag& t, const std::string&) {
+    if (t.closing) return;
+    if (t.name == "item") manifest.push_back({t.attr("id"), t.attr("href"), t.attr("media-type"), t.attr("properties")});
+    else if (t.name == "itemref") spine.push_back(t.attr("idref"));
+    else if (t.name == "meta" && metaCover.empty() && lower(t.attr("name")) == "cover") metaCover = t.attr("content");
+    else if (t.name == "reference" && guideCover.empty() && lower(t.attr("type")) == "cover") guideCover = t.attr("href");
+  });
+  auto byId = [&](const std::string& id) -> const Item* {
+    for (auto& it : manifest) if (it.id == id) return &it;
+    for (auto& it : manifest) if (!id.empty() && strcasecmp(it.id.c_str(), id.c_str()) == 0) return &it;
+    return nullptr;
+  };
+  auto exists = [&](const std::string& path) { return findEntry(zip, path) != nullptr; };
+  auto fromPage = [&](const std::string& page, size_t maxText) -> std::string {
+    std::string img; size_t chars = 0;
+    if (exists(page) && pictureOnPage(in, zip, page, img, chars) && chars <= maxText && exists(img)) return img;
+    return "";
+  };
+
+  // 1. EPUB 3 (an SVG cover can't be drawn: look on for a picture that can)
+  for (auto& it : manifest)
+    if (hasToken(it.props, "cover-image") && looksLikeImage(it.type, it.href)) {
+      std::string p = resolvePath(baseDir, it.href);
+      if (exists(p)) return p;
+    }
+  // 2. EPUB 2 <meta name="cover">: usually an item id; some books put a file name there
+  if (!metaCover.empty()) {
+    const Item* it = byId(metaCover);
+    std::string href = it ? it->href : metaCover;
+    std::string type = it ? it->type : "";
+    std::string p = resolvePath(baseDir, href);
+    if (looksLikeImage(type, href) && exists(p)) return p;
+    if (looksLikePage(type, href)) { std::string img = fromPage(p, 100000); if (!img.empty()) return img; }
+  }
+  // 3. the guide's cover page
+  if (!guideCover.empty()) {
+    std::string img = fromPage(resolvePath(baseDir, guideCover), 100000);
+    if (!img.empty()) return img;
+  }
+  // 4. an image called "cover" (a JPEG before anything else)
+  std::string named;
+  for (auto& it : manifest) {
+    if (!looksLikeImage(it.type, it.href)) continue;
+    if (lower(it.id).find("cover") == std::string::npos && lower(it.href).find("cover") == std::string::npos) continue;
+    std::string p = resolvePath(baseDir, it.href);
+    if (!exists(p)) continue;
+    if (lower(it.type).find("jpeg") != std::string::npos) return p;
+    if (named.empty()) named = p;
+  }
+  if (!named.empty()) return named;
+  // 5. a first page that is just a picture (or, in comics and manga, is the picture)
+  if (!spine.empty()) {
+    const Item* it = byId(spine[0]);
+    if (it) {
+      std::string p = resolvePath(baseDir, it->href);
+      if (looksLikeImage(it->type, it->href) && exists(p)) return p;
+      if (looksLikePage(it->type, it->href)) { std::string img = fromPage(p, 300); if (!img.empty()) return img; }
+    }
+  }
+  return "";
+}
+
+struct CoverSink {
+  EpubOut* out;
+  uint32_t bytes = 0;
+  uint8_t head[16];
+  uint32_t headLen = 0;
+  bool failed = false;
+};
+
+bool sinkCover(const uint8_t* data, size_t len, void* ctx) {
+  CoverSink* s = (CoverSink*)ctx;
+  for (size_t i = 0; i < len && s->headLen < sizeof(s->head); i++) s->head[s->headLen++] = data[i];
+  if (!s->out->write(data, len)) { s->failed = true; return false; }
+  s->bytes += len;
+  return true;
+}
+
 void copyField(char* dst, size_t cap, const std::string& src) {
   // collapse whitespace, trim
   std::string s; bool sp = false;
@@ -451,17 +597,11 @@ const char* epubErrorText(EpubResult r) {
 static EpubResult convert(EpubIn& in, EpubOut* outp, EpubInfo& info, EpubProgress progress, void* ctx) {
   memset(&info, 0, sizeof(info));
   std::vector<ZipEntry> zip;
-  if (!readCentralDirectory(in, zip)) return EPUB_NOT_ZIP;
 
   // 1. container.xml -> path of the OPF package file
-  std::string xml;
-  if (!extractString(in, zip, "META-INF/container.xml", xml)) return EPUB_NO_CONTAINER;
-  std::string opfPath;
-  forEachTag(xml, [&](const Tag& t, const std::string&) {
-    if (opfPath.empty() && !t.closing && t.name == "rootfile") opfPath = t.attr("full-path");
-  });
-  if (opfPath.empty() || !extractString(in, zip, opfPath, xml)) return EPUB_NO_OPF;
-  std::string baseDir = opfPath.substr(0, opfPath.rfind('/') + 1);
+  std::string xml, baseDir;
+  EpubResult pr = openPackage(in, zip, xml, baseDir);
+  if (pr != EPUB_OK) return pr;
 
   // 2. OPF: metadata, manifest, spine
   struct Item { std::string id, href, type; };
@@ -530,4 +670,34 @@ EpubResult epubConvert(EpubIn& in, EpubOut& out, EpubInfo& info, EpubProgress pr
 
 EpubResult epubReadInfo(EpubIn& in, EpubInfo& info) {
   return convert(in, nullptr, info, nullptr, nullptr);
+}
+
+EpubImageKind epubSniffImage(const uint8_t* h, uint32_t n) {
+  if (n >= 3 && h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF) return EPUB_IMG_JPEG;
+  if (n >= 8 && memcmp(h, "\x89PNG\r\n\x1a\n", 8) == 0) return EPUB_IMG_PNG;
+  if (n >= 4 && memcmp(h, "GIF8", 4) == 0) return EPUB_IMG_GIF;
+  return n ? EPUB_IMG_OTHER : EPUB_IMG_NONE;
+}
+
+EpubResult epubExtractCover(EpubIn& in, EpubOut& out, EpubCover& cover) {
+  memset(&cover, 0, sizeof(cover));
+  std::vector<ZipEntry> zip;
+  std::string opf, baseDir;
+  EpubResult r = openPackage(in, zip, opf, baseDir);
+  if (r != EPUB_OK) return r;
+  std::string path = findCover(in, zip, opf, baseDir);
+  if (path.empty()) return EPUB_OK;
+  // A DRM'd book may encrypt its pictures too: then there is nothing to show.
+  std::string enc;
+  if (extractString(in, zip, "META-INF/encryption.xml", enc) && enc.find(path.substr(path.rfind('/') + 1)) != std::string::npos)
+    return EPUB_OK;
+  const ZipEntry* e = findEntry(zip, path);
+  if (!e || e->usize > 16u * 1024 * 1024) return EPUB_OK;     // no picture is that big; don't fill the card
+  CoverSink s;
+  s.out = &out;
+  if (!extract(in, *e, sinkCover, &s)) return s.failed ? EPUB_WRITE_FAILED : EPUB_BAD_DATA;
+  strncpy(cover.path, path.c_str(), sizeof(cover.path) - 1);
+  cover.bytes = s.bytes;
+  cover.kind = epubSniffImage(s.head, s.headLen);
+  return EPUB_OK;
 }

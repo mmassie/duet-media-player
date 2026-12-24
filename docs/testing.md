@@ -1,6 +1,6 @@
 # What's tested and what isn't
 
-Status as of v0.5. Update this page whenever something is confirmed (or broken) on
+Status as of v0.7. Update this page whenever something is confirmed (or broken) on
 real hardware.
 
 ## Case
@@ -30,6 +30,18 @@ real hardware.
   plus a hand-made EPUB of awkward cases.
 - The page layout was run over every page of those books (≈2,000 pages): no lost or
   repeated words, nothing past the margins, every chapter on a new page.
+- **Covers (not yet on hardware).** The sketch now builds with the ESP32 toolchain. Cover finding was run natively on the 45 IDPF `epub3-samples` books
+  and 21 hand-made EPUBs (one per way of naming a cover, and one per picture kind):
+  it picks the expected picture every time, the bytes match the zip, and the text
+  conversion is byte-for-byte unchanged. The sketch's cover code, copied verbatim
+  from the `.ino`, was compiled and run natively with JPEGDEC 1.8.5, the Inkplate
+  library's pngle (v11.2.3) and a stand-in display and card. Drawn: baseline colour
+  and greyscale JPEG, progressive JPEG (from its preview), PNG of every kind (2400 x
+  3600, interlaced, palette, grey + alpha, transparent). Median difference from a
+  Pillow render 1.9/255 (one panel grey step is 36). Not drawn, opening at page 1:
+  GIF, SVG, CMYK JPEG. Found along the way: JPEGDEC's 8-bit grey output garbles
+  progressive JPEGs, so the sketch asks for RGB565. Still to check on the device:
+  decode time for a large cover, and how the 8 greys look on the panel.
 
 ## Today (daily paper)
 
@@ -40,6 +52,8 @@ real hardware.
   https, stopping halfway, dead and broken feeds, no clock, the same and the next day,
   sleep and wake, a damaged or outdated day page.
 - Every word of every test story appears once and in order, in all three text sizes.
+- Together with book covers (v0.7) it builds with arduino-cli and JPEGDEC 1.8.5 at 45% of
+  the space, and covers, Today and sleep were run back to back in the simulator.
 - **To check on hardware:** joining Wi-Fi, how long a full download takes, memory during
   HTTPS, and how each real feed behaves (`/today/log.txt` lists them one by one).
 

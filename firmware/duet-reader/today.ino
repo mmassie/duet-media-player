@@ -20,6 +20,11 @@
 #include "Fonts/Fraunces19pt7b.h"
 #include "Fonts/Fraunces16pt7b.h"
 
+// Secure connections need more than the usual 8 KB. Keep this line out of duet-reader.ino: it
+// hides a function, and Arduino puts its automatic prototypes in front of the first function
+// it finds, which would then be before the types they mention.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 const GFXfont* HEADLINE = &Fraunces19pt7b;
 const GFXfont* SECTION = &Fraunces16pt7b;
 

@@ -60,7 +60,6 @@
 #endif
 
 Inkplate display(INKPLATE_1BIT);
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // secure connections (today.ino) need more than the usual 8 KB
 
 const char* DUET_VERSION = "0.6";
 

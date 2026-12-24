@@ -1,15 +1,16 @@
 /*
-  Duet — reader firmware (Soldered Inkplate 6)   v0.5
+  Duet — reader firmware (Soldered Inkplate 6)   v0.7
 
   An e-book reader (EPUB and plain text) that also shows and controls the music
   playing on the audio board (HUZZAH32) over the Qwiic I2C cable. See duet_link.h.
 
   Board:      Inkplate Boards -> "Soldered Inkplate 6" (Inkplate board package)
-  Library:    InkplateLibrary (Library Manager)
+  Libraries:  InkplateLibrary, JPEGDEC (Library Manager)
 
   Book card layout (FAT32):
     /books/NAME.epub     EPUB books (DRM-free)
     /books/NAME.txt      plain-text books (e.g. Project Gutenberg "Plain Text UTF-8")
+    /today/              Today, the daily paper: setup.txt, feeds.opml (docs/today.md)
     /notes/NAME.txt      notes (.txt or .md): a gym routine, lists... own list on Home
     /wallpaper/NAME.jpg  pictures for the sleep screen (.jpg .png .bmp, 600 x 800):
                          one per sleep, in name order. tools/prepare-wallpaper.py
@@ -17,12 +18,19 @@
     /books/.duet         created automatically: last book or note + position
     /books/.wall         created automatically: which picture was shown last
     /books/.settings     created automatically: sleep time, text size, refresh
-    /books/.cache/       created automatically: converted EPUB text, page indexes and
-                         each book's position. Safe to delete; it is rebuilt.
+    /books/.cache/       created automatically: converted EPUB text, page indexes,
+                         cover pictures and each book's position. Safe to delete;
+                         it is rebuilt.
 
   The first time a book is opened the reader prepares it (EPUB -> text, then a
   page index). That takes a few seconds with a progress screen; afterwards the
   book opens instantly and turning back a page is as fast as turning forward.
+
+  Covers: a book opened for the first time starts on its cover, shrunk to fit and
+  drawn in 8 greys; R goes on to page 1, and L on page 1 goes back to it. The reader
+  copies the cover out of the EPUB the first time it prepares the book. JPEG (any
+  kind; a progressive one is drawn from its built-in low-resolution preview) and PNG
+  covers of any size are drawn. A GIF or SVG cover isn't: the book opens at page 1.
 
   Side keys (to GND) on IO expander 2 pads:  L = P1-0 (B0), R = P1-1 (B1)
     Reading     L / R = page back / forward      hold L = Library    hold R = Now playing
@@ -52,6 +60,19 @@
 #include "duet_logo.h"
 #include "duet_logo_small.h"   // half size, for the sleep screen
 #include "src/epub/epub.h"
+#include "src/cover/cover.h"
+// Covers: JPEGDEC (Library Manager) reads every kind of JPEG, where the Inkplate
+// library's decoder refuses greyscale and progressive ones and can't shrink. PNGs go
+// through pngle, which comes inside the Inkplate library (its folder moved in v11).
+#include <JPEGDEC.h>
+#if __has_include(<graphics/pngle/pngle.h>)
+#include <graphics/pngle/pngle.h>
+#elif __has_include(<libs/pngle/pngle.h>)
+#include <libs/pngle/pngle.h>
+#else
+#error "pngle.h not found: update InkplateLibrary (Library Manager)"
+#endif
+#include "today.h"
 
 #if !defined(ARDUINO_INKPLATE6V2) && !defined(ARDUINO_INKPLATE6)
 #error "Select Soldered Inkplate 6 in Tools -> Board"
@@ -59,7 +80,7 @@
 
 Inkplate display(INKPLATE_1BIT);
 
-const char* DUET_VERSION = "0.5";
+const char* DUET_VERSION = "0.7.1";
 
 // ---------- fixed settings ----------
 const uint8_t ROTATION = 1;           // portrait, matches the Duet case (3 = upside-down)
@@ -101,7 +122,7 @@ struct DuetSettings {
 DuetSettings settings;
 
 // ---------- screens and input ----------
-enum DuetScreen : uint8_t { SCR_READER, SCR_HOME, SCR_LIBRARY, SCR_PLAYING, SCR_TRACKS, SCR_SETTINGS, SCR_ALBUMS };
+enum DuetScreen : uint8_t { SCR_READER, SCR_HOME, SCR_LIBRARY, SCR_PLAYING, SCR_TRACKS, SCR_SETTINGS, SCR_ALBUMS, SCR_TODAY };
 enum DuetEvent : uint8_t { EV_NONE, EV_L, EV_R, EV_HOLD_L, EV_HOLD_R, EV_HOLD_BOTH };
 DuetScreen screen = SCR_HOME;
 bool dirty = true;                    // the screen needs redrawing
@@ -125,6 +146,9 @@ uint32_t* pages = nullptr;            // page index: byte offset where each page
 int pageCount = 0, currentPage = 0;
 bool stateDirty = false;              // position changed since it was last saved
 bool layoutStale = false;             // text size changed: re-paginate before reading on
+bool coverAvail = false;              // the open book has a cover picture to try
+bool onCover = false;                 // ...and it is showing (it comes before page 1)
+char coverFile[128] = "";
 
 struct BookEntry {                    // one row of the Library
   char file[64];
@@ -162,7 +186,8 @@ int alPage = -1;                      // which page alRows holds
 AlbumRow alRows[TRACK_ROWS];
 DuetEvent pendingTap = EV_NONE;       // a tap that arrived while the panel was redrawing
 
-int homeSel = 0, setSel = 0;
+enum HomeCard : uint8_t { HOME_TODAY, HOME_BOOKS, HOME_NOTES, HOME_MUSIC, HOME_SETTINGS, HOME_CARDS };
+int homeSel = HOME_TODAY, setSel = 0;
 float battVolts = 0;
 int battPct = -1;                     // -1 = not read yet / no battery
 uint32_t battAt = 0;
@@ -246,6 +271,10 @@ int utf8ToAscii(const uint8_t* p, int avail, char* out, int* outLen) {
 const int BUF_SIZE = 6144;
 uint8_t buf[BUF_SIZE];
 bool lastLayoutHadText = false;        // did the last layoutPage() place any words?
+// What layoutPage() lays out: the open book, or a story in Today (layoutFromStory())
+SdFile* layFile = &book;
+uint32_t layEnd = 0;                   // where a story ends in its file
+int layTop = TOP, layFoot = FOOTER_H;
 
 struct Line {                          // words waiting to be drawn on the current line
   char text[200];
@@ -261,22 +290,25 @@ uint32_t layoutPage(uint32_t start, bool draw) {
   const int lineH = BODY->yAdvance;
   const int paraGap = lineH / 3;
   const int maxW = display.width() - 2 * MARGIN_X;
-  const int bottom = display.height() - FOOTER_H;
+  const int bottom = display.height() - layFoot;
+  const bool isBook = layFile == &book;
+  const uint32_t size = isBook ? bookSize : layEnd;
 
   lastLayoutHadText = false;
-  if (!book.seekSet(start)) return start;
-  int len = book.read(buf, BUF_SIZE);
+  if (!layFile->seekSet(start)) return start;
+  int len = layFile->read(buf, BUF_SIZE);
+  if (len > 0 && start + len > size) len = size > start ? size - start : 0;
   if (len <= 0) return start;
-  bool atEof = (start + len >= bookSize);
+  bool atEof = (start + len >= size);
 
   static Line line;
   line.clear();
   lastLayoutHadText = false;
   const GFXfont* font = BODY;
   bool centered = false, paraStart = true, pageHasText = false;
-  int y = TOP + lineH;                 // baseline of the current line
+  int y = layTop + lineH;                 // baseline of the current line
   int newlines = 0;
-  const bool keepLines = bookKind == DOC_NOTE;
+  const bool keepLines = isBook && bookKind == DOC_NOTE;
   bool lineStart = true;               // notes: at the start of a line of the file
 
   auto flushLine = [&]() {
@@ -504,6 +536,23 @@ struct SdOut : EpubOut {
   bool write(const void* b, uint32_t l) override { return f->write((const uint8_t*)b, l) == l; }
 };
 
+// Copies the book's cover picture out of the EPUB into the cache (NAME.cover), once.
+// An empty .cover file means "this book has none", so the EPUB isn't searched again.
+void extractCover(const char* name, SdFile& epub) {
+  char path[128];
+  cachePath(path, sizeof(path), name, ".cover");
+  if (display.getSdFat().exists(path)) return;
+  ensureCacheDir();
+  SdFile out;
+  if (!out.open(path, O_WRONLY | O_CREAT | O_TRUNC)) return;
+  SdIn in; in.f = &epub;
+  SdOut o; o.f = &out;
+  EpubCover c;
+  if (epubExtractCover(in, o, c) != EPUB_OK) out.truncate(0);   // a damaged picture: show none
+  out.close();
+  lastActivity = millis();
+}
+
 struct ProgressCtx { const char* heading; const char* name; int lastPct; };
 void epubProgress(int done, int total, void* ctx) {
   ProgressCtx* p = (ProgressCtx*)ctx;
@@ -522,13 +571,20 @@ bool prepareEpub(const char* name) {
   uint32_t esize = epub.fileSize();
   char txtPath[128], metaPath[128], pagesPath[128];
   cachePath(txtPath, sizeof(txtPath), name, ".txt");
-  if (readMeta(name, esize, bookTitle, sizeof(bookTitle), bookAuthor, sizeof(bookAuthor)) && display.getSdFat().exists(txtPath)) { epub.close(); return true; }
+  if (readMeta(name, esize, bookTitle, sizeof(bookTitle), bookAuthor, sizeof(bookAuthor)) && display.getSdFat().exists(txtPath)) {
+    extractCover(name, epub);                          // books prepared before covers existed
+    epub.close();
+    return true;
+  }
 
   ensureCacheDir();
+  char coverPath[128];
   cachePath(metaPath, sizeof(metaPath), name, ".meta");
   cachePath(pagesPath, sizeof(pagesPath), name, ".pages");
+  cachePath(coverPath, sizeof(coverPath), name, ".cover");
   display.getSdFat().remove(metaPath);
   display.getSdFat().remove(pagesPath);
+  display.getSdFat().remove(coverPath);                // a new copy of the book may have a new cover
 
   SdFile out;
   if (!out.open(txtPath, O_WRONLY | O_CREAT | O_TRUNC)) { epub.close(); messageScreen("Can't write to the card", "Is it full or locked?"); waitForKey(); return false; }
@@ -539,6 +595,7 @@ bool prepareEpub(const char* name) {
   EpubInfo info;
   EpubResult r = epubConvert(in, o, info, epubProgress, &ctx);
   out.close();
+  if (r == EPUB_OK) extractCover(name, epub);
   epub.close();
   if (r != EPUB_OK) {
     display.getSdFat().remove(txtPath);
@@ -1066,6 +1123,144 @@ void drawReader() {
 }
 
 // =====================================================================
+// Covers: the page before page 1
+// =====================================================================
+// The cover picture copied out of the book's EPUB (an empty file = the book has none).
+bool findCover(const char* name, char* out, size_t cap) {
+  cachePath(out, cap, name, ".cover");
+  SdFile f;
+  if (!f.open(out, O_RDONLY)) return false;
+  bool has = f.fileSize() > 0;
+  f.close();
+  return has;
+}
+
+CoverFit coverFit;
+void coverPixel(int x, int y, uint8_t level, void*) { display.drawPixel(x, y, level); }
+void* coverAlloc(size_t n) { return ps_malloc(n); }
+
+// RGB565 pixels, d->iWidth apart. (JPEGDEC's 8-bit grey output garbles progressive
+// JPEGs, so colour it is, turned grey here.)
+int coverJpegBlock(JPEGDRAW* d) {
+  for (int j = 0; j < d->iHeight; j++)
+    for (int i = 0; i < d->iWidthUsed; i++) {
+      uint16_t c = d->pPixels[j * d->iWidth + i];
+      int r = ((c >> 11) * 527 + 23) >> 6, g = (((c >> 5) & 0x3F) * 259 + 33) >> 6, b = ((c & 0x1F) * 527 + 23) >> 6;   // 5/6 bits -> 0..255
+      coverFit.add(d->x + i, d->y + j, (uint8_t)((r * 77 + g * 150 + b * 29) >> 8));
+    }
+  return 1;
+}
+
+// JPEGDEC reads straight from the card, so a cover of any file size works
+int32_t coverJpegRead(JPEGFILE* p, uint8_t* buf, int32_t len) {
+  int n = ((SdFile*)p->fHandle)->read(buf, len);
+  if (n <= 0) return 0;
+  p->iPos += n;
+  return n;
+}
+int32_t coverJpegSeek(JPEGFILE* p, int32_t pos) {
+  if (pos < 0) pos = 0;
+  else if (pos >= p->iSize) pos = p->iSize - 1;
+  ((SdFile*)p->fHandle)->seekSet(pos);
+  p->iPos = pos;
+  return pos;
+}
+void coverJpegClose(void*) {}                          // drawCoverPicture() closes the file
+
+// Any JPEG (baseline colour or grey; progressive from its 1/8-size preview, which is
+// all JPEGDEC reads of one), shrunk to fit and dithered to 8 greys. Not CMYK.
+bool drawCoverJpeg(SdFile& f) {
+  JPEGDEC* jpeg = new JPEGDEC;                         // ~18 KB, only while drawing
+  if (!jpeg) return false;
+  bool ok = false;
+  f.seekSet(0);
+  if (jpeg->open(&f, f.fileSize(), coverJpegClose, coverJpegRead, coverJpegSeek, coverJpegBlock) &&
+      jpeg->getBpp() != 32) {                          // 32 = CMYK
+    jpeg->setPixelType(RGB565_LITTLE_ENDIAN);
+    bool progressive = jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE;
+    coverFit.alloc = coverAlloc;
+    if (coverFit.begin(jpeg->getWidth(), jpeg->getHeight(), display.width(), display.height(), progressive ? 8 : 0)) {
+      int opt = progressive ? 0 :                     // JPEGDEC picks the preview by itself
+                coverFit.shrink == 8 ? JPEG_SCALE_EIGHTH : coverFit.shrink == 4 ? JPEG_SCALE_QUARTER :
+                coverFit.shrink == 2 ? JPEG_SCALE_HALF : 0;
+      ok = jpeg->decode(0, 0, opt);
+    }
+    jpeg->close();
+  }
+  delete jpeg;
+  if (ok) coverFit.finish(coverPixel, nullptr);
+  else coverFit.end();
+  return ok;
+}
+
+// PNG: pngle streams it from the card a pixel at a time, at full size
+void coverPngStart(pngle_t* p, uint32_t w, uint32_t h) {
+  coverFit.alloc = coverAlloc;
+  *(bool*)pngle_get_user_data(p) = coverFit.begin(w, h, display.width(), display.height(), 1);
+}
+// Each picture pixel arrives once, at (x, y). An interlaced PNG's early passes ask
+// for it to be painted as a w x h block, which only matters for a live preview.
+void coverPngPixel(pngle_t*, uint32_t x, uint32_t y, uint32_t, uint32_t, const uint8_t rgba[4]) {
+  int grey = (rgba[0] * 77 + rgba[1] * 150 + rgba[2] * 29) >> 8;
+  grey = 255 - ((255 - grey) * rgba[3] + 127) / 255;  // see-through parts come out white
+  coverFit.add(x, y, (uint8_t)grey);
+}
+
+bool drawCoverPng(SdFile& f) {
+  pngle_t* p = pngle_new();
+  if (!p) return false;
+  bool started = false;
+  pngle_set_user_data(p, &started);
+  pngle_set_init_callback(p, coverPngStart);
+  pngle_set_draw_callback(p, coverPngPixel);
+  uint8_t buf[2048];
+  size_t have = 0;
+  bool ok = true;
+  for (;;) {                                           // pngle may leave a few bytes for next time
+    int n = f.read(buf + have, sizeof(buf) - have);
+    if (n > 0) have += n;
+    if (!have) break;
+    int fed = pngle_feed(p, buf, have);
+    if (fed < 0) { ok = false; break; }
+    memmove(buf, buf + fed, have - fed);
+    have -= fed;
+    if (n <= 0) break;                                 // end of file
+    lastActivity = millis();
+  }
+  pngle_destroy(p);
+  ok = ok && started;
+  if (ok) coverFit.finish(coverPixel, nullptr);
+  else coverFit.end();
+  return ok;
+}
+
+bool drawCoverPicture(const char* path) {
+  SdFile f;
+  if (!f.open(path, O_RDONLY)) return false;
+  uint8_t head[8] = {0};
+  if (f.read(head, sizeof(head)) != (int)sizeof(head)) { f.close(); return false; }
+  EpubImageKind kind = epubSniffImage(head, sizeof(head));
+  bool ok = false;
+  if (kind == EPUB_IMG_PNG) { f.seekSet(0); ok = drawCoverPng(f); }
+  else if (kind == EPUB_IMG_JPEG) ok = drawCoverJpeg(f);   // GIF or anything else: no cover
+  f.close();
+  return ok;
+}
+
+// The cover screen: one full refresh in 8 greys, then back to black and white, like
+// the splash. False (and nothing shown) if the picture can't be drawn.
+bool showCover() {
+  display.selectDisplayMode(INKPLATE_3BIT);
+  display.clearDisplay();                              // white
+  bool ok = drawCoverPicture(coverFile);
+  if (ok) display.display();
+  display.selectDisplayMode(INKPLATE_1BIT);
+  display.setTextColor(BLACK);
+  screenFresh = true;                                  // the next screen must fully replace the grey
+  return ok;
+}
+
+// =====================================================================
 // Settings file
 // =====================================================================
 void applySettings() {
@@ -1158,6 +1353,7 @@ bool openBook(DocKind kind, const char* name, uint32_t fallbackOffset, bool useP
   keep[sizeof(keep) - 1] = 0;
   bookName[0] = 0;
   bookAuthor[0] = 0;
+  coverAvail = onCover = false;
   char path[128];
   bool epub = endsWith(keep, ".epub");
   if (epub) {
@@ -1183,9 +1379,11 @@ bool openBook(DocKind kind, const char* name, uint32_t fallbackOffset, bool useP
   }
   layoutStale = false;
   uint32_t offset = fallbackOffset;
-  if (usePos) readPos(keep, &offset, nullptr, nullptr);
+  bool hadPos = usePos && readPos(keep, &offset, nullptr, nullptr);
   currentPage = pageForOffset(offset);
   pageStart = pages[currentPage];
+  coverAvail = epub && kind == DOC_BOOK && findCover(keep, coverFile, sizeof(coverFile));
+  onCover = coverAvail && usePos && !hadPos && currentPage == 0;   // never opened before: start on the cover
   bookSeq = ++readSeq;
   saveState();
   return true;
@@ -1367,36 +1565,38 @@ void drawHome() {
   display.clearDisplay();
   drawTopBar("Home", nullptr);
   drawText(TITLE, 32, 108, "Duet");
-  char sub[4][96];
+  char sub[5][96];
+  todaySubtitle(sub[0], sizeof(sub[0]));
   if (book.isOpen() && bookKind == DOC_BOOK) {
     char t[72];
     fitText(UI, bookTitle, 300, t, sizeof(t));
-    snprintf(sub[0], sizeof(sub[0]), "%s  -  %d%%", t, bookPercent());
-  } else strcpy(sub[0], "Choose a book");
-  if (book.isOpen() && bookKind == DOC_NOTE) fitText(UI, bookTitle, 400, sub[1], sizeof(sub[1]));
-  else strcpy(sub[1], "Routines, lists: text files in /notes");
-  if (!musicOnline) strcpy(sub[2], "Off - flip the music switch");
-  else if (music.flags & FLAG_NO_CARD) strcpy(sub[2], "No music card");
-  else if (musicStarting() && !(music.flags & FLAG_BT_MODE)) strcpy(sub[2], "Starting...");
-  else if (btWaiting()) strcpy(sub[2], (music.flags & FLAG_BT_PAIRING) ? "Searching for headphones" : "Connecting to headphones");
-  else snprintf(sub[2], sizeof(sub[2]), "%s  -  %s", (music.flags & FLAG_PLAYING) ? "Playing" : "Paused", music.title);
-  strcpy(sub[3], "Output, headphones, sleep, text size");
-  const char* names[4] = {"Books", "Notes", "Music", "Settings"};
+    snprintf(sub[1], sizeof(sub[1]), "%s  -  %d%%", t, bookPercent());
+  } else strcpy(sub[1], "Choose a book");
+  if (book.isOpen() && bookKind == DOC_NOTE) fitText(UI, bookTitle, 400, sub[2], sizeof(sub[2]));
+  else strcpy(sub[2], "Routines, lists: text files in /notes");
+  if (!musicOnline) strcpy(sub[3], "Off - flip the music switch");
+  else if (music.flags & FLAG_NO_CARD) strcpy(sub[3], "No music card");
+  else if (musicStarting() && !(music.flags & FLAG_BT_MODE)) strcpy(sub[3], "Starting...");
+  else if (btWaiting()) strcpy(sub[3], (music.flags & FLAG_BT_PAIRING) ? "Searching for headphones" : "Connecting to headphones");
+  else snprintf(sub[3], sizeof(sub[3]), "%s  -  %s", (music.flags & FLAG_PLAYING) ? "Playing" : "Paused", music.title);
+  strcpy(sub[4], "Output, headphones, sleep, text size");
+  const char* names[HOME_CARDS] = {"Today", "Books", "Notes", "Music", "Settings"};
 
-  for (int k = 0; k < 4; k++) {
-    int x = 32, w = display.width() - 64, y = 128 + k * 134, h = 122;
+  for (int k = 0; k < HOME_CARDS; k++) {
+    int x = 32, w = display.width() - 64, y = 126 + k * 120, h = 110;
     bool on = k == homeSel;
     uint16_t ink = on ? WHITE : BLACK;
     if (on) display.fillRect(x, y, w, h, BLACK);
     else boxOutline(x, y, w, h, 2, BLACK);
     int iy = y + h / 2;
-    if (k == 0) iconBook(x + 24, iy - 20, ink);
-    if (k == 1) iconPage(x + 28, iy - 24, ink, on ? BLACK : WHITE);
-    if (k == 2) iconNote(x + 24, iy - 22, ink);
-    if (k == 3) iconSliders(x + 24, iy - 20, ink, on ? BLACK : WHITE);
+    if (k == HOME_TODAY) iconPaper(x + 24, iy - 20, ink, on ? BLACK : WHITE);
+    if (k == HOME_BOOKS) iconBook(x + 24, iy - 20, ink);
+    if (k == HOME_NOTES) iconPage(x + 28, iy - 24, ink, on ? BLACK : WHITE);
+    if (k == HOME_MUSIC) iconNote(x + 24, iy - 22, ink);
+    if (k == HOME_SETTINGS) iconSliders(x + 24, iy - 20, ink, on ? BLACK : WHITE);
     display.setTextColor(ink);
-    drawText(BIG_BOLD, x + 94, y + 62, names[k]);
-    drawFitted(UI, x + 94, y + 94, w - 94 - 56, sub[k]);
+    drawText(BIG_BOLD, x + 94, y + 56, names[k]);
+    drawFitted(UI, x + 94, y + 87, w - 94 - 56, sub[k]);
     iconChevron(x + w - 36, y + h / 2 - 12, 24, ink);
   }
   display.setTextColor(BLACK);
@@ -1841,6 +2041,10 @@ void gotoScreen(DuetScreen s) {
 
 void drawScreen() {
   display.setTextColor(BLACK);
+  if (screen == SCR_READER && onCover) {
+    if (showCover()) { needFull = false; dirty = false; return; }
+    onCover = coverAvail = false;                      // a picture it can't draw: start at page 1
+  }
   switch (screen) {
     case SCR_READER:   drawReader(); break;
     case SCR_HOME:     drawHome(); break;
@@ -1849,6 +2053,7 @@ void drawScreen() {
     case SCR_TRACKS:   drawTracks(); break;
     case SCR_ALBUMS:   drawAlbums(); break;
     case SCR_SETTINGS: drawSettings(); break;
+    case SCR_TODAY:    drawToday(); break;
   }
   pushScreen();
 }
@@ -1898,7 +2103,12 @@ DuetEvent pollInput() {
 }
 
 void turnPage(int by) {
+  if (onCover) {                                       // the cover comes before page 1
+    if (by > 0) { onCover = false; dirty = true; }
+    return;
+  }
   int target = currentPage + by;
+  if (target < 0 && coverAvail) { onCover = true; dirty = true; return; }
   if (target < 0 || target >= pageCount) return;
   currentPage = target;
   pageStart = pages[currentPage];
@@ -1925,10 +2135,11 @@ void handleEvent(DuetEvent ev) {
       break;
 
     case SCR_HOME:
-      if (step) moveSel(homeSel, step, 0, 3);
+      if (step) moveSel(homeSel, step, 0, HOME_CARDS - 1);
       else if (ev == EV_HOLD_R) {
-        if (homeSel <= 1) { libKind = homeSel == 0 ? DOC_BOOK : DOC_NOTE; gotoScreen(SCR_LIBRARY); }
-        else gotoScreen(homeSel == 2 ? SCR_PLAYING : SCR_SETTINGS);
+        if (homeSel == HOME_TODAY) openToday();
+        else if (homeSel == HOME_BOOKS || homeSel == HOME_NOTES) { libKind = homeSel == HOME_BOOKS ? DOC_BOOK : DOC_NOTE; gotoScreen(SCR_LIBRARY); }
+        else gotoScreen(homeSel == HOME_MUSIC ? SCR_PLAYING : SCR_SETTINGS);
       }
       else if (ev == EV_HOLD_L && book.isOpen()) gotoScreen(SCR_READER);
       break;
@@ -1989,6 +2200,8 @@ void handleEvent(DuetEvent ev) {
       else if (ev == EV_HOLD_L) gotoScreen(SCR_HOME);
       else if (ev == EV_HOLD_R) changeSetting(setSel);
       break;
+
+    case SCR_TODAY: handleToday(ev); break;
   }
 }
 
@@ -1996,7 +2209,9 @@ void handleEvent(DuetEvent ev) {
 bool musicChangeMatters(uint8_t ch) {
   static uint32_t lastTimeDraw = 0;
   switch (screen) {
-    case SCR_READER:   return !musicStarting() && (ch & (CH_STATE | CH_TRACK));   // the footer stays empty until it is ready
+    case SCR_READER:
+      if (onCover) return false;                       // no footer on the cover: don't redraw it in grey for a new track
+      return !musicStarting() && (ch & (CH_STATE | CH_TRACK));   // the footer stays empty until it is ready
     case SCR_HOME:     return ch & (CH_STATE | CH_TRACK);
     case SCR_TRACKS:
     case SCR_ALBUMS:   return ch & (CH_STATE | CH_TRACK);
@@ -2093,6 +2308,7 @@ void drawSleepScreen() {
 
 void goToSleep() {
   saveState();
+  rememberToday();
   drawSleepScreen();                  // stays on the panel with the power off
   if (book.isOpen()) book.close();
   display.sdCardSleep();
@@ -2154,12 +2370,14 @@ void setup() {
     esp_deep_sleep_start();
   }
   loadSettings();
+  beginToday();
 
   pollMusic();
   if (coldBoot) while (millis() - bootStart < SPLASH_MIN_MS) delay(20);
   bool resumed = loadState();
   screen = resumed ? SCR_READER : SCR_HOME;
-  if (!resumed) gotoScreen(SCR_LIBRARY);
+  if (!coldBoot && resumeToday()) gotoScreen(SCR_TODAY);   // fell asleep over the paper
+  else if (!resumed) gotoScreen(SCR_LIBRARY);
   needFull = true;
   dirty = true;
   lastActivity = millis();

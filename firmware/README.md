@@ -24,15 +24,29 @@ protocol changes.
 ## Reader (Inkplate 6): `duet-reader/`
 
 - Board package: *Inkplate Boards* → **Soldered Inkplate6**
-- Library: **InkplateLibrary**
+- Libraries: **InkplateLibrary** and **JPEGDEC** (by Larry Bank, for book covers;
+  tested with 1.8.5). The Library Manager also offers JPEGDEC's example dependency
+  `bb_spi_lcd`; it isn't needed.
 - `ROTATION` is 1 to match the board's orientation in the Duet case (confirmed on
   hardware). Use 3 if you ever mount it the other way up.
 - **Splash:** on power-on the reader shows the Duet logo in 8-level grey
   (`duet_logo.h`, one full refresh), then switches to fast black-and-white. Waking from
   sleep skips it. To change the logo, regenerate `duet_logo.h` from
   `brand/duet-logo.svg` at 180 px wide.
-- `src/epub/` reads EPUB files; `src/inflate/` is the miniz inflate code it uses (MIT).
-- `Fonts/` are GNU FreeFont headers from the Inkplate library examples.
+- **Today** (`today.ino`, `today.h`, `src/today/`) is the daily paper. It uses only what
+  comes with the board package (Wi-Fi, HTTPS, mbedTLS), so there is nothing extra to
+  install for it. It needs *Soldered Inkplate Boards* 2.0 or later. `src/today/` has no Arduino
+  code in it and is tested by `tools/test-today.sh`.
+- `src/epub/` reads EPUB files (text, title, cover picture); `src/inflate/` is the
+  miniz inflate code it uses (MIT).
+- `src/cover/` fits a cover picture to the screen in 8 greys. JPEGs are decoded by
+  JPEGDEC, straight from the card (the Inkplate library's decoder can't shrink, and
+  refuses greyscale and progressive JPEGs); PNGs by pngle, which is inside the
+  Inkplate library (10.x and 11.x both work).
+- `src/epub/` and `src/cover/` are plain C++ with no Arduino code, so they can be
+  compiled and tested on a PC.
+- `Fonts/` are GNU FreeFont headers from the Inkplate library examples, plus Fraunces
+  (SIL Open Font License) for the headlines in Today.
 
 ## Audio (HUZZAH32): `duet-audio/`
 

@@ -21,6 +21,7 @@ and the latest case revision haven't been tested on hardware yet. See
 | Build one | [docs/build-guide.md](docs/build-guide.md): parts, printing, wiring, assembly |
 | Flash the firmware | [firmware/README.md](firmware/README.md) |
 | Load books and music, learn the controls | [docs/using-duet.md](docs/using-duet.md) |
+| Set up Today, the daily paper | [docs/today.md](docs/today.md) |
 | Change the case | [hardware/README.md](hardware/README.md) |
 | See what changed between versions | [CHANGELOG.md](CHANGELOG.md) |
 

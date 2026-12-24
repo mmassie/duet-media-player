@@ -1,5 +1,5 @@
 /*
-  Duet — reader firmware (Soldered Inkplate 6)   v0.5
+  Duet — reader firmware (Soldered Inkplate 6)   v0.6
 
   An e-book reader (EPUB and plain text) that also shows and controls the music
   playing on the audio board (HUZZAH32) over the Qwiic I2C cable. See duet_link.h.
@@ -10,6 +10,7 @@
   Book card layout (FAT32):
     /books/NAME.epub     EPUB books (DRM-free)
     /books/NAME.txt      plain-text books (e.g. Project Gutenberg "Plain Text UTF-8")
+    /today/              Today, the daily paper: setup.txt, feeds.opml (docs/today.md)
     /notes/NAME.txt      notes (.txt or .md): a gym routine, lists... own list on Home
     /wallpaper/NAME.jpg  pictures for the sleep screen (.jpg .png .bmp, 600 x 800):
                          one per sleep, in name order. tools/prepare-wallpaper.py
@@ -52,14 +53,16 @@
 #include "duet_logo.h"
 #include "duet_logo_small.h"   // half size, for the sleep screen
 #include "src/epub/epub.h"
+#include "today.h"
 
 #if !defined(ARDUINO_INKPLATE6V2) && !defined(ARDUINO_INKPLATE6)
 #error "Select Soldered Inkplate 6 in Tools -> Board"
 #endif
 
 Inkplate display(INKPLATE_1BIT);
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // secure connections (today.ino) need more than the usual 8 KB
 
-const char* DUET_VERSION = "0.5";
+const char* DUET_VERSION = "0.6";
 
 // ---------- fixed settings ----------
 const uint8_t ROTATION = 1;           // portrait, matches the Duet case (3 = upside-down)
@@ -101,7 +104,7 @@ struct DuetSettings {
 DuetSettings settings;
 
 // ---------- screens and input ----------
-enum DuetScreen : uint8_t { SCR_READER, SCR_HOME, SCR_LIBRARY, SCR_PLAYING, SCR_TRACKS, SCR_SETTINGS, SCR_ALBUMS };
+enum DuetScreen : uint8_t { SCR_READER, SCR_HOME, SCR_LIBRARY, SCR_PLAYING, SCR_TRACKS, SCR_SETTINGS, SCR_ALBUMS, SCR_TODAY };
 enum DuetEvent : uint8_t { EV_NONE, EV_L, EV_R, EV_HOLD_L, EV_HOLD_R, EV_HOLD_BOTH };
 DuetScreen screen = SCR_HOME;
 bool dirty = true;                    // the screen needs redrawing
@@ -162,7 +165,8 @@ int alPage = -1;                      // which page alRows holds
 AlbumRow alRows[TRACK_ROWS];
 DuetEvent pendingTap = EV_NONE;       // a tap that arrived while the panel was redrawing
 
-int homeSel = 0, setSel = 0;
+enum HomeCard : uint8_t { HOME_TODAY, HOME_BOOKS, HOME_NOTES, HOME_MUSIC, HOME_SETTINGS, HOME_CARDS };
+int homeSel = HOME_TODAY, setSel = 0;
 float battVolts = 0;
 int battPct = -1;                     // -1 = not read yet / no battery
 uint32_t battAt = 0;
@@ -246,6 +250,10 @@ int utf8ToAscii(const uint8_t* p, int avail, char* out, int* outLen) {
 const int BUF_SIZE = 6144;
 uint8_t buf[BUF_SIZE];
 bool lastLayoutHadText = false;        // did the last layoutPage() place any words?
+// What layoutPage() lays out: the open book, or a story in Today (layoutFromStory())
+SdFile* layFile = &book;
+uint32_t layEnd = 0;                   // where a story ends in its file
+int layTop = TOP, layFoot = FOOTER_H;
 
 struct Line {                          // words waiting to be drawn on the current line
   char text[200];
@@ -261,22 +269,25 @@ uint32_t layoutPage(uint32_t start, bool draw) {
   const int lineH = BODY->yAdvance;
   const int paraGap = lineH / 3;
   const int maxW = display.width() - 2 * MARGIN_X;
-  const int bottom = display.height() - FOOTER_H;
+  const int bottom = display.height() - layFoot;
+  const bool isBook = layFile == &book;
+  const uint32_t size = isBook ? bookSize : layEnd;
 
   lastLayoutHadText = false;
-  if (!book.seekSet(start)) return start;
-  int len = book.read(buf, BUF_SIZE);
+  if (!layFile->seekSet(start)) return start;
+  int len = layFile->read(buf, BUF_SIZE);
+  if (len > 0 && start + len > size) len = size > start ? size - start : 0;
   if (len <= 0) return start;
-  bool atEof = (start + len >= bookSize);
+  bool atEof = (start + len >= size);
 
   static Line line;
   line.clear();
   lastLayoutHadText = false;
   const GFXfont* font = BODY;
   bool centered = false, paraStart = true, pageHasText = false;
-  int y = TOP + lineH;                 // baseline of the current line
+  int y = layTop + lineH;                 // baseline of the current line
   int newlines = 0;
-  const bool keepLines = bookKind == DOC_NOTE;
+  const bool keepLines = isBook && bookKind == DOC_NOTE;
   bool lineStart = true;               // notes: at the start of a line of the file
 
   auto flushLine = [&]() {
@@ -1367,36 +1378,38 @@ void drawHome() {
   display.clearDisplay();
   drawTopBar("Home", nullptr);
   drawText(TITLE, 32, 108, "Duet");
-  char sub[4][96];
+  char sub[5][96];
+  todaySubtitle(sub[0], sizeof(sub[0]));
   if (book.isOpen() && bookKind == DOC_BOOK) {
     char t[72];
     fitText(UI, bookTitle, 300, t, sizeof(t));
-    snprintf(sub[0], sizeof(sub[0]), "%s  -  %d%%", t, bookPercent());
-  } else strcpy(sub[0], "Choose a book");
-  if (book.isOpen() && bookKind == DOC_NOTE) fitText(UI, bookTitle, 400, sub[1], sizeof(sub[1]));
-  else strcpy(sub[1], "Routines, lists: text files in /notes");
-  if (!musicOnline) strcpy(sub[2], "Off - flip the music switch");
-  else if (music.flags & FLAG_NO_CARD) strcpy(sub[2], "No music card");
-  else if (musicStarting() && !(music.flags & FLAG_BT_MODE)) strcpy(sub[2], "Starting...");
-  else if (btWaiting()) strcpy(sub[2], (music.flags & FLAG_BT_PAIRING) ? "Searching for headphones" : "Connecting to headphones");
-  else snprintf(sub[2], sizeof(sub[2]), "%s  -  %s", (music.flags & FLAG_PLAYING) ? "Playing" : "Paused", music.title);
-  strcpy(sub[3], "Output, headphones, sleep, text size");
-  const char* names[4] = {"Books", "Notes", "Music", "Settings"};
+    snprintf(sub[1], sizeof(sub[1]), "%s  -  %d%%", t, bookPercent());
+  } else strcpy(sub[1], "Choose a book");
+  if (book.isOpen() && bookKind == DOC_NOTE) fitText(UI, bookTitle, 400, sub[2], sizeof(sub[2]));
+  else strcpy(sub[2], "Routines, lists: text files in /notes");
+  if (!musicOnline) strcpy(sub[3], "Off - flip the music switch");
+  else if (music.flags & FLAG_NO_CARD) strcpy(sub[3], "No music card");
+  else if (musicStarting() && !(music.flags & FLAG_BT_MODE)) strcpy(sub[3], "Starting...");
+  else if (btWaiting()) strcpy(sub[3], (music.flags & FLAG_BT_PAIRING) ? "Searching for headphones" : "Connecting to headphones");
+  else snprintf(sub[3], sizeof(sub[3]), "%s  -  %s", (music.flags & FLAG_PLAYING) ? "Playing" : "Paused", music.title);
+  strcpy(sub[4], "Output, headphones, sleep, text size");
+  const char* names[HOME_CARDS] = {"Today", "Books", "Notes", "Music", "Settings"};
 
-  for (int k = 0; k < 4; k++) {
-    int x = 32, w = display.width() - 64, y = 128 + k * 134, h = 122;
+  for (int k = 0; k < HOME_CARDS; k++) {
+    int x = 32, w = display.width() - 64, y = 126 + k * 120, h = 110;
     bool on = k == homeSel;
     uint16_t ink = on ? WHITE : BLACK;
     if (on) display.fillRect(x, y, w, h, BLACK);
     else boxOutline(x, y, w, h, 2, BLACK);
     int iy = y + h / 2;
-    if (k == 0) iconBook(x + 24, iy - 20, ink);
-    if (k == 1) iconPage(x + 28, iy - 24, ink, on ? BLACK : WHITE);
-    if (k == 2) iconNote(x + 24, iy - 22, ink);
-    if (k == 3) iconSliders(x + 24, iy - 20, ink, on ? BLACK : WHITE);
+    if (k == HOME_TODAY) iconPaper(x + 24, iy - 20, ink, on ? BLACK : WHITE);
+    if (k == HOME_BOOKS) iconBook(x + 24, iy - 20, ink);
+    if (k == HOME_NOTES) iconPage(x + 28, iy - 24, ink, on ? BLACK : WHITE);
+    if (k == HOME_MUSIC) iconNote(x + 24, iy - 22, ink);
+    if (k == HOME_SETTINGS) iconSliders(x + 24, iy - 20, ink, on ? BLACK : WHITE);
     display.setTextColor(ink);
-    drawText(BIG_BOLD, x + 94, y + 62, names[k]);
-    drawFitted(UI, x + 94, y + 94, w - 94 - 56, sub[k]);
+    drawText(BIG_BOLD, x + 94, y + 56, names[k]);
+    drawFitted(UI, x + 94, y + 87, w - 94 - 56, sub[k]);
     iconChevron(x + w - 36, y + h / 2 - 12, 24, ink);
   }
   display.setTextColor(BLACK);
@@ -1849,6 +1862,7 @@ void drawScreen() {
     case SCR_TRACKS:   drawTracks(); break;
     case SCR_ALBUMS:   drawAlbums(); break;
     case SCR_SETTINGS: drawSettings(); break;
+    case SCR_TODAY:    drawToday(); break;
   }
   pushScreen();
 }
@@ -1925,10 +1939,11 @@ void handleEvent(DuetEvent ev) {
       break;
 
     case SCR_HOME:
-      if (step) moveSel(homeSel, step, 0, 3);
+      if (step) moveSel(homeSel, step, 0, HOME_CARDS - 1);
       else if (ev == EV_HOLD_R) {
-        if (homeSel <= 1) { libKind = homeSel == 0 ? DOC_BOOK : DOC_NOTE; gotoScreen(SCR_LIBRARY); }
-        else gotoScreen(homeSel == 2 ? SCR_PLAYING : SCR_SETTINGS);
+        if (homeSel == HOME_TODAY) openToday();
+        else if (homeSel == HOME_BOOKS || homeSel == HOME_NOTES) { libKind = homeSel == HOME_BOOKS ? DOC_BOOK : DOC_NOTE; gotoScreen(SCR_LIBRARY); }
+        else gotoScreen(homeSel == HOME_MUSIC ? SCR_PLAYING : SCR_SETTINGS);
       }
       else if (ev == EV_HOLD_L && book.isOpen()) gotoScreen(SCR_READER);
       break;
@@ -1989,6 +2004,8 @@ void handleEvent(DuetEvent ev) {
       else if (ev == EV_HOLD_L) gotoScreen(SCR_HOME);
       else if (ev == EV_HOLD_R) changeSetting(setSel);
       break;
+
+    case SCR_TODAY: handleToday(ev); break;
   }
 }
 
@@ -2093,6 +2110,7 @@ void drawSleepScreen() {
 
 void goToSleep() {
   saveState();
+  rememberToday();
   drawSleepScreen();                  // stays on the panel with the power off
   if (book.isOpen()) book.close();
   display.sdCardSleep();
@@ -2154,12 +2172,14 @@ void setup() {
     esp_deep_sleep_start();
   }
   loadSettings();
+  beginToday();
 
   pollMusic();
   if (coldBoot) while (millis() - bootStart < SPLASH_MIN_MS) delay(20);
   bool resumed = loadState();
   screen = resumed ? SCR_READER : SCR_HOME;
-  if (!resumed) gotoScreen(SCR_LIBRARY);
+  if (!coldBoot && resumeToday()) gotoScreen(SCR_TODAY);   // fell asleep over the paper
+  else if (!resumed) gotoScreen(SCR_LIBRARY);
   needFull = true;
   dirty = true;
   lastActivity = millis();

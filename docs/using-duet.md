@@ -13,6 +13,9 @@ Book card (Inkplate, top edge)     Music card (#4682, right side)
   .wall    (auto: last picture)              Bluetooth name. Only if Duet pairs with the wrong device.
   .cache/  (auto: converted EPUBs
             + page indexes — safe to delete)
+/today/
+  setup.txt                        ← Wi-Fi for the daily paper (Duet makes this file)
+  feeds.opml                       ← your feed list
 /notes/
   gym-routine.txt
   groceries.md
@@ -20,6 +23,12 @@ Book card (Inkplate, top edge)     Music card (#4682, right side)
   drawing-01.jpg                   ← 600 x 800 pictures for the sleep screen
   drawing-02.jpg
 ```
+
+## Today
+
+The first card on Home is a daily paper made from your own RSS feeds. It downloads once
+over Wi-Fi and then reads offline. Setting it up takes five minutes:
+[today.md](today.md).
 
 ## Books
 
@@ -98,6 +107,7 @@ skip buttons on the headphones work.
 |---|---|---|---|
 | Reading | Page back / forward | Library | Now playing |
 | Home, Library, Albums, Tracks, Settings | Move up / down | Back one level | Open / play / change |
+| Today | Turn the page / move | Back one level | Open (front page: download again) |
 | Now playing | Previous / next track | Albums and tracks | — |
 | Bluetooth connecting screen | — | Use the headphone jack | Pair new headphones |
 

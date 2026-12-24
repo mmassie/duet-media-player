@@ -31,8 +31,13 @@ protocol changes.
   (`duet_logo.h`, one full refresh), then switches to fast black-and-white. Waking from
   sleep skips it. To change the logo, regenerate `duet_logo.h` from
   `brand/duet-logo.svg` at 180 px wide.
+- **Today** (`today.ino`, `today.h`, `src/today/`) is the daily paper. It uses only what
+  comes with the board package (Wi-Fi, HTTPS, mbedTLS), so there is nothing extra to
+  install. It needs *Soldered Inkplate Boards* 2.0 or later. `src/today/` has no Arduino
+  code in it and is tested by `tools/test-today.sh`.
 - `src/epub/` reads EPUB files; `src/inflate/` is the miniz inflate code it uses (MIT).
-- `Fonts/` are GNU FreeFont headers from the Inkplate library examples.
+- `Fonts/` are GNU FreeFont headers from the Inkplate library examples, plus Fraunces
+  (SIL Open Font License) for the headlines in Today.
 
 ## Audio (HUZZAH32): `duet-audio/`
 

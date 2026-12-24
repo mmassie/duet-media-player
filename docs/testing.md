@@ -31,6 +31,18 @@ real hardware.
 - The page layout was run over every page of those books (≈2,000 pages): no lost or
   repeated words, nothing past the margins, every chapter on a new page.
 
+## Today (daily paper)
+
+- **Has not run on hardware yet.** It compiles and links against *Soldered Inkplate
+  Boards* 4.0.0 and InkplateLibrary 11.2.4: 1.4 MB of the 3 MB available.
+- The whole reader sketch was run in a desktop simulator with a pretend card, keys and
+  network (and real mbedTLS): first-time setup, wrong password, redirects from http to
+  https, stopping halfway, dead and broken feeds, no clock, the same and the next day,
+  sleep and wake, a damaged or outdated day page.
+- Every word of every test story appears once and in order, in all three text sizes.
+- **To check on hardware:** joining Wi-Fi, how long a full download takes, memory during
+  HTTPS, and how each real feed behaves (`/today/log.txt` lists them one by one).
+
 ## Audio firmware
 
 - **Has not run on hardware yet**, and neither v0.5 sketch has been compiled with the

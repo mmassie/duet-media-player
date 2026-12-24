@@ -13,6 +13,12 @@ make them; when you tag a release, rename that heading to the version and date.
   messages came from the Inkplate.
 
 ### Reader
+- **Today: a daily paper that reads offline.** A new first card on Home. Hold R and the
+  Inkplate joins your Wi-Fi, reads the RSS and Atom feeds in `/today/feeds.opml`, saves
+  the new stories to the book card and turns Wi-Fi off. No server, app or computer
+  needed, and the music board stays out of it. Optionally it also shows one encrypted
+  page about your own day, made with `tools/publish-today.py`. See
+  [docs/today.md](docs/today.md). Needs *Soldered Inkplate Boards* 2.0 or later.
 - **Sleep screen shows your own pictures.** Put 600 x 800 JPG, PNG or BMP files in
   `/wallpaper`; each sleep shows the next one in name order. A thin strip along the
   bottom has "Press WAKE on the bottom edge" and the battery, and nothing about what
